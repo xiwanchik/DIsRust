@@ -1,0 +1,100 @@
+name: Optimized DIsRust comparison
+on:
+  push:
+    branches: [perf/optimized-comparison]
+permissions:
+  contents: read
+concurrency:
+  group: offline-performance-baseline-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compare:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: xiwanchik/DIsRust
+          ref: e10007ebb3d3ba2c7f86b0fcd90522b61aef6187
+          path: upstream-source
+          persist-credentials: false
+      - name: System libraries and pinned compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config cmake nasm libwebkit2gtk-4.1-dev libgtk-3-dev libasound2-dev libdbus-1-dev libssl-dev libxdo-dev xvfb xdotool libxkbcommon-x11-0 libgl1-mesa-dri libglx-mesa0 libegl-mesa0
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustc --version --verbose
+          lscpu
+      - name: Fetch locked dependencies
+        run: |
+          cargo +1.100.1 fetch --locked
+          (cd upstream-source && cargo +1.100.1 fetch --locked)
+      - name: Prepare disposable unprivileged build user
+        shell: bash
+        run: |
+          set -eu
+          sudo useradd --system --create-home --shell /bin/bash disrustbench
+          sudo install -d -o disrustbench -g disrustbench /home/disrustbench/work
+          # Copy only compiler, downloaded dependency cache and exact checked-out sources.
+          # Resolve the real installed compiler while online, not a rustup proxy.
+          toolchain_bin=$(dirname "$(rustup which --toolchain 1.100.1 rustc)")
+          toolchain=$(dirname "$(readlink -f "$toolchain_bin")")
+          test -x "$toolchain/bin/cargo"
+          test -x "$toolchain/bin/rustc"
+          test -x "$toolchain/bin/rustdoc"
+          sudo install -d /home/disrustbench/toolchain /home/disrustbench/.cargo
+          sudo cp -aL "$toolchain/." /home/disrustbench/toolchain/
+          sudo cp -a "$HOME/.cargo/registry" /home/disrustbench/.cargo/
+          if [ -d "$HOME/.cargo/git" ]; then sudo cp -a "$HOME/.cargo/git" /home/disrustbench/.cargo/; fi
+          git archive HEAD | sudo tar -x -C /home/disrustbench/work
+          sudo mkdir /home/disrustbench/work/upstream-source
+          git -C upstream-source archive HEAD | sudo tar -x -C /home/disrustbench/work/upstream-source
+          sudo chown -R disrustbench:disrustbench /home/disrustbench
+      - name: Compile exact source offline
+        shell: bash
+        run: |
+          sudo unshare --net -- runuser -u disrustbench -- env -i HOME=/home/disrustbench CARGO_HOME=/home/disrustbench/.cargo RUSTC=/home/disrustbench/toolchain/bin/rustc RUSTDOC=/home/disrustbench/toolchain/bin/rustdoc PATH=/home/disrustbench/toolchain/bin:/usr/bin:/bin LANG=C.UTF-8 CARGO_NET_OFFLINE=true bash -c '
+            set -eu
+            rustc --version --verbose
+            rustc --version --verbose | grep -Fx "release: 1.100.1"
+            cargo --version
+            cd "$HOME/work"
+            cargo build --offline --locked --release -p rustcord
+            cd upstream-source
+            cargo build --offline --locked --release -p rustcord
+          '
+      - name: Compare offline demos
+        shell: bash
+        run: |
+          host_netns=$(readlink /proc/self/ns/net)
+          sudo unshare --net -- runuser -u disrustbench -- env -i HOME=/home/disrustbench PATH=/usr/bin:/bin LANG=C.UTF-8 bash -c '
+            cd "$HOME/work"
+            python3 performance/compare.py --upstream upstream-source/target/release/disrust --candidate target/release/disrust --evidence perf-evidence --host-netns "$1"
+          ' bash "$host_netns"
+      - name: Collect evidence
+        if: always()
+        run: |
+          mkdir -p perf-evidence
+          # Transfer only the expected bounded text files as the unprivileged user.
+          for name in comparison.json upstream-1.log upstream-2.log upstream-3.log candidate-1.log candidate-2.log candidate-3.log; do
+            src="/home/disrustbench/work/perf-evidence/$name"
+            if sudo -u disrustbench test -f "$src" && ! sudo -u disrustbench test -L "$src"; then
+              sudo -u disrustbench head -c 4194305 -- "$src" > "perf-evidence/$name"
+              if [ "$(wc -c < "perf-evidence/$name")" -gt 4194304 ]; then
+                rm -- "perf-evidence/$name"
+                echo "::error::Oversized evidence: $name"
+                exit 1
+              fi
+            fi
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: optimized-performance-comparison
+          path: perf-evidence/
+          if-no-files-found: warn
+          retention-days: 7
