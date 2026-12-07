@@ -1,0 +1,62 @@
+name: Combined dependency resolution
+on:
+  push:
+    branches: [security/integration]
+    paths:
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**/Cargo.toml'
+      - 'apps/**/Cargo.toml'
+      - '.github/workflows/integration-lock.yml'
+permissions:
+  contents: read
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Resolve candidate
+        run: |
+          cargo metadata --format-version 1 > metadata.json
+          cargo metadata --locked --format-version 1 > /dev/null
+          git diff -- Cargo.lock > lock.diff
+          sha256sum Cargo.lock > Cargo.lock.sha256
+      - name: Check fixed versions
+        run: |
+          python3 - <<'PY'
+          import tomllib
+          with open('Cargo.lock','rb') as f:
+              packages = tomllib.load(f)['package']
+          for name, minimum in [('crypto-bigint',(0,7,9)),('curve25519-dalek',(5,1,0)),('quick-xml',(0,41,0))]:
+              found = [p['version'] for p in packages if p['name']==name]
+              assert found and all(tuple(map(int,v.split('.'))) >= minimum for v in found), (name,found)
+              print(name,found)
+          PY
+      - name: Record exact lock evidence
+        if: always()
+        run: |
+          cat Cargo.lock.sha256
+          echo 'LOCK_DIFF_BEGIN'
+          cat lock.diff
+          echo 'LOCK_DIFF_END'
+      - name: Install audit tool
+        if: always()
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Audit resolved graph
+        if: always()
+        run: cargo audit --file Cargo.lock
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: combined-lock-evidence
+          path: |
+            Cargo.lock
+            Cargo.lock.sha256
+            lock.diff
+            metadata.json
+          if-no-files-found: error
+          retention-days: 7

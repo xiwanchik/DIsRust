@@ -48,6 +48,8 @@ pub struct Http {
     client: Client,
     /// Plain client for everything else (CDN downloads, themes): no Discord headers.
     plain: Client,
+    // Signed file uploads must never resend their body to a redirect target.
+    upload: Client,
     /// The login token, shared by every copy of this client: when Discord
     /// replaces it (READY's `auth_token`), the copies that tasks already hold
     /// send the new one too, never the one Discord has just retired.
@@ -456,7 +458,14 @@ impl Http {
             .referer(false)
             .build()
             .expect("failed to build HTTP client");
-        Self { client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), spotify: Default::default() }
+        let upload = Client::builder()
+            .user_agent(concat!("DIsRust/", env!("CARGO_PKG_VERSION")))
+            .redirect(reqwest::redirect::Policy::none())
+            .referer(false)
+            .timeout(Duration::from_secs(60))
+            .build()
+            .expect("failed to build upload client");
+        Self { client, plain, upload, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), spotify: Default::default() }
     }
 
     /// Discord replaced the login token (see the gateway's `TokenRefreshed`):
@@ -813,7 +822,7 @@ impl Http {
                 UploadData::Disk(p) => file_body(p.clone()),
             };
             let resp = self
-                .plain
+                .upload
                 .put(url)
                 .header("Content-Type", "application/octet-stream")
                 .header("Content-Length", size.to_string())
@@ -1442,5 +1451,38 @@ mod external_address_security_tests {
         for url in ["http://example.com/a", "https://user:secret@example.com/a", "https://example.com:444/a", "file:///tmp/x", "not a URL"] {
             assert!(!valid_https_url(url), "{url}");
         }
+    }
+}
+
+#[cfg(test)]
+mod upload_redirect_security_tests {
+    use super::*;
+
+    #[test]
+    fn upload_client_does_not_follow_redirect() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut request = Vec::new();
+            let mut buf = [0; 1024];
+            while !request.windows(4).any(|w| w == b"\r\n\r\n") {
+                let size = socket.read(&mut buf).unwrap();
+                assert!(size > 0);
+                request.extend_from_slice(&buf[..size]);
+            }
+            // Deliberately redirect to an unreachable loopback port. If the
+            // upload client follows it, the request will fail instead of 307.
+            socket.write_all(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:1/unexpected\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let response = rt.block_on(async {
+            Http::new(None).upload.put(format!("http://{address}/upload"))
+                .body("synthetic bytes").send().await.unwrap()
+        });
+        assert_eq!(response.status(), reqwest::StatusCode::TEMPORARY_REDIRECT);
+        server.join().unwrap();
     }
 }

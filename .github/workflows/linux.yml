@@ -63,5 +63,5 @@ jobs:
             dist/*.tar.gz.sha256
 
       - name: Test
-        run: cargo test --locked -p discord -p rencord -p voice -p rustcord
+        run: cargo test --locked -p discord -p rencord -p voice -p rustcord -p zbus_xml
 

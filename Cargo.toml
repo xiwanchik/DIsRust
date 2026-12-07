@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/discord", "crates/rencord", "crates/voice", "apps/rustcord", "apps/setup"]
+members = ["crates/discord", "crates/rencord", "crates/voice", "apps/rustcord", "apps/setup", "crates/vendor/zbus_xml"]
 
 [workspace.package]
 version = "0.4.46"
@@ -20,7 +20,10 @@ strip = true
 # davey without openmls' `js` feature, hpke-rs with a security backport.
 [patch.crates-io]
 davey = { path = "crates/voice/vendor/davey" }
-hpke-rs = { path = "crates/voice/vendor/hpke-rs" }
+# The previous HPKE security backport remains archived with its MPL license.
+# The modern provider selects the audited published HPKE 0.8.1.
+openmls_rust_crypto = { path = "crates/voice/vendor/openmls_rust_crypto" }
+openmls_basic_credential = { path = "crates/voice/vendor/openmls_basic_credential" }
 # egui_glow 0.29.1 with text shaded like Chrome's (see crates/vendor/egui_glow/src/painter.rs).
 egui_glow = { path = "crates/vendor/egui_glow" }
 # egui-winit 0.29.1 that keeps text typed with AltGr as Ctrl + Alt on Windows,
@@ -31,3 +34,6 @@ egui-winit = { path = "crates/vendor/egui-winit" }
 # rounded to whole pixels, GPOS kerning, and shaped, right-to-left Arabic and
 # Hebrew (see crates/vendor/epaint/src/text).
 epaint = { path = "crates/vendor/epaint" }
+
+# Local compatibility patch: old AT-SPI consumers, patched quick-xml.
+zbus_xml = { path = "crates/vendor/zbus_xml" }
