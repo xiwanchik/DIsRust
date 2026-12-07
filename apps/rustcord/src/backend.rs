@@ -1709,13 +1709,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
             Command::FetchBytes(url) => {
                 let (client, em) = (http.plain_client().clone(), em.clone());
                 tokio::spawn(async move {
-                    let result = async {
-                        let resp = client.get(&url).send().await?.error_for_status()?;
-                        Ok::<_, reqwest::Error>(resp.bytes().await?)
-                    }
-                    .await
-                    .map(|b| std::sync::Arc::<[u8]>::from(b.to_vec()))
-                    .map_err(|e| e.without_url().to_string());
+                    let result = fetch_limited(&client, &url, 128 * 1024 * 1024)
+                        .await.map(std::sync::Arc::<[u8]>::from);
                     em.emit(Event::Bytes { url, result });
                 });
             }
@@ -1746,19 +1741,27 @@ fn normalize_theme_url(url: &str) -> String {
 /// A theme file over this size isn't a theme (and isn't read further).
 const THEME_MAX_BYTES: usize = 2 * 1024 * 1024;
 
-async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    if !url.starts_with("https://") {
-        return Err("only https:// links are loaded".into());
+async fn fetch_limited(client: &reqwest::Client, url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if !discord::http::valid_https_url(url) {
+        return Err("only HTTPS links without credentials or nonstandard ports are loaded".into());
     }
-    let resp = client.get(url).send().await.map_err(|e| e.without_url().to_string())?;
-    let mut resp = resp.error_for_status().map_err(|e| e.without_url().to_string())?;
+    let mut resp = client.get(url).send().await.map_err(|e| e.without_url().to_string())?
+        .error_for_status().map_err(|e| e.without_url().to_string())?;
+    if resp.content_length().is_some_and(|len| len > max_bytes as u64) {
+        return Err("download exceeds size limit".into());
+    }
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
-        body.extend_from_slice(&chunk);
-        if body.len() > THEME_MAX_BYTES {
-            return Err(format!("the file is over {} MB, too big for a theme", THEME_MAX_BYTES / (1024 * 1024)));
+        if chunk.len() > max_bytes.saturating_sub(body.len()) {
+            return Err("download exceeds size limit".into());
         }
+        body.extend_from_slice(&chunk);
     }
+    Ok(body)
+}
+
+async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let body = fetch_limited(client, url, THEME_MAX_BYTES).await?;
     Ok(String::from_utf8_lossy(&body).into_owned())
 }
 
