@@ -1,0 +1,9 @@
+# Native scoped TLS transport laboratory
+
+Application-owned TCP streams only, no WinDivert, WFP, system proxy, administrator access, TLS termination or added dependency. The lab executable permits only a single explicit loopback destination and one loopback client. It is not a general proxy and never starts from the production app. The standalone relay accepts pre-established streams; a production integration must independently verify caller identity and destination.
+
+Direct mode forwards bytes unchanged. Experimental mode reframes the initial plaintext ClientHello record into two TLS records, preserving handshake payload bytes. RFC 9846 section 5.1 permits handshake fragmentation, but peers/middleboxes may reject or reassemble it; there is no guarantee of bypassing DPI. Subsequent bytes are forwarded unchanged. TCP write boundaries are not guaranteed network packet boundaries. No certificate bypass, SNI substitution, forged packets or cryptographic changes.
+
+Five unit tests and four local TLS roundtrips (TLS 1.2/1.3, both modes) verify payload preservation and actual certificate/hostname validation. Local TLS fixture uses an ephemeral localhost certificate, trusted only by the fixture client. No Discord account or external connection. CI Windows/Linux compilation and unit tests; real TLS interoperability initially on Linux. No measured resource savings or blocked-network recovery yet.
+
+Remaining gates: native API/gateway integration and secure WebView caller isolation (random loopback port alone not authentication), independent cancellation and bounded concurrent connections, real-world controlled network measurements, then explicit opt-in recovery. UDP/voice is not addressed. Global Flowseal launch remains disabled in DIsRust. The single-session lab timeouts are not appropriate for a production persistent gateway.
