@@ -744,6 +744,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut http = Http::new(None);
     let mut gateway: Option<UnboundedSender<GatewayCommand>> = None;
     let mut registry: Option<JoinHandle<()>> = None;
+    let audio_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
+    let mut audio_downloads = tokio::task::JoinSet::<()>::new();
     // The voice call, and where you are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
@@ -806,6 +808,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
         crate::diagnostics::release_this_threads_memory();
         match cmd {
             Command::Login { session, account, token } => {
+                audio_downloads = tokio::task::JoinSet::new();
                 // Games must not receive the previous account's READY user.
                 if let Ok(mut user) = rpc_user.lock() {
                     *user = serde_json::Value::Null;
@@ -1630,6 +1633,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let _ = rel_queue.send(RelJob { http: http.clone(), user, op: RelOp::Solved { captcha, stranger }, location: None });
             }
             Command::Logout { done } => {
+                audio_downloads = tokio::task::JoinSet::new();
                 if let Ok(mut user) = rpc_user.lock() {
                     *user = serde_json::Value::Null;
                 }
@@ -1714,10 +1718,18 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::FetchBytes(url) => {
-                let (client, em) = (http.plain_client().clone(), em.clone());
-                tokio::spawn(async move {
-                    let result = fetch_limited(&client, &url, 128 * 1024 * 1024)
-                        .await.map(std::sync::Arc::<[u8]>::from);
+                while audio_downloads.try_join_next().is_some() {}
+                if audio_downloads.len() >= 24 {
+                    em.emit(Event::Bytes { url, result: Err("audio download queue is full; try again".into()) });
+                    continue;
+                }
+                let (client, em, slots) = (http.plain_client().clone(), em.clone(), audio_slots.clone());
+                audio_downloads.spawn(async move {
+                    let result = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+                        let _permit = slots.acquire_owned().await.map_err(|_| "audio download queue closed".to_string())?;
+                        fetch_limited(&client, &url, 128 * 1024 * 1024)
+                            .await.map(std::sync::Arc::<[u8]>::from)
+                    }).await.unwrap_or_else(|_| Err("audio download timed out".into()));
                     em.emit(Event::Bytes { url, result });
                 });
             }
