@@ -369,10 +369,22 @@ pub fn account_locale() -> Option<String> {
 /// files, uploads): those are checked to be https before the request, so a
 /// redirect may not lead to plain http either. Otherwise reqwest's usual limit
 /// of 10.
+pub fn valid_https_url(value: &str) -> bool {
+    reqwest::Url::parse(value).is_ok_and(|url| safe_https_address(&url))
+}
+
+fn safe_https_address(url: &reqwest::Url) -> bool {
+    url.scheme() == "https"
+        && url.port_or_known_default() == Some(443)
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
 pub fn https_only_redirects() -> reqwest::redirect::Policy {
     reqwest::redirect::Policy::custom(|attempt| {
-        if attempt.url().scheme() != "https" {
-            attempt.error("redirected to an address that isn't https")
+        if !safe_https_address(attempt.url()) {
+            attempt.error("redirected to an unsafe HTTPS address")
         } else if attempt.previous().len() > 10 {
             attempt.error("too many redirects")
         } else {
@@ -441,6 +453,7 @@ impl Http {
             .user_agent(concat!("RustCord/", env!("CARGO_PKG_VERSION")))
             .timeout(Duration::from_secs(60))
             .redirect(https_only_redirects())
+            .referer(false)
             .build()
             .expect("failed to build HTTP client");
         Self { client, plain, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), spotify: Default::default() }
@@ -787,7 +800,7 @@ impl Http {
             let (Some(url), Some(stored)) = (slot["upload_url"].as_str(), slot["upload_filename"].as_str()) else {
                 return Err(anyhow!("Discord didn't say where to upload {}", u.filename));
             };
-            if !url.starts_with("https://") {
+            if !valid_https_url(url) {
                 return Err(anyhow!("Discord's upload address for {} isn't secure (https)", u.filename));
             }
             // (No token: this goes to the storage service, not to Discord's API.
@@ -1415,5 +1428,19 @@ mod tests {
         let e = e.context("adding a friend");
         assert_eq!(ApiError::code_of(&e), Some(80013));
         assert_eq!(ApiError::code_of(&anyhow!("couldn't reach Discord")), None);
+    }
+}
+
+#[cfg(test)]
+mod external_address_security_tests {
+    use super::*;
+
+    #[test]
+    fn automated_fetches_require_https_without_userinfo_or_nonstandard_port() {
+        assert!(valid_https_url("https://cdn.discordapp.com/avatars/1/a.png?size=128"));
+        assert!(valid_https_url("https://example.com:443/a"));
+        for url in ["http://example.com/a", "https://user:secret@example.com/a", "https://example.com:444/a", "file:///tmp/x", "not a URL"] {
+            assert!(!valid_https_url(url), "{url}");
+        }
     }
 }
