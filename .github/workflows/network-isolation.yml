@@ -18,3 +18,9 @@ jobs:
       - run: rustup toolchain install 1.100.1 --profile minimal
       - run: rustc +1.100.1 --edition=2021 --test security/network-isolation/flow_gate.rs -o flow-gate-tests.exe
       - run: ./flow-gate-tests.exe
+      - name: Native TCP ownership on Windows (loopback only)
+        if: runner.os == 'Windows'
+        run: |
+          rustc +1.100.1 --edition=2021 -O security/network-isolation/windows_tcp_observer.rs -o tcp-observer.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tcp-observer.exe
