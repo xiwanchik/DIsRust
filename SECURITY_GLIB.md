@@ -1,0 +1,9 @@
+# GLib 0.18.5 upstream security backport
+
+RUSTSEC-2024-0429 (informational unsoundness) concerns VariantStrIter::impl_get. Original upstream fix: https://github.com/gtk-rs/gtk-rs-core/pull/1343 (merge 05dff0ee696f9bcd8617cd48c4b812d046d440cb). Upstream 0.18.5 source: commit 42b9caf98e03ded086362d9653ca58fe94dc8658, crates.io archive SHA-256 233daaf6e83ae6a12a52055f568f9d7cf4671dabb78ff9560ab6da230ce00ee5.
+
+Qualified separately in https://github.com/xiwanchik/DIsRust/actions/runs/47885708196: 11 upstream iterator tests and 1 focused regression passed in release. Artifact 16090076490 ZIP SHA-256 91e10a7381529565d76a2e81e307ad26de9cd428f939930686478ba7b6238dfa; inner tar SHA-256 66aff9ec0b7690088645a8c3bc179642a2a1a7c6462d224e4a9a959a09154fb4. Downloaded archive independently checked against both hashes. All 122 files reconstructed from upstream sources, exact official patch, regression test and package metadata. Git tree computed independently from the archive and matched repository subtree e223bd3839e7e5be396978f59fa0dbc2c3868d30. Original licenses, copyright, and manifest retained. Only the two upstream mutability changes and the test differ from the original packaged library.
+
+The application selects this exact local package with the root Cargo patch. Root lock changes only GLib's source identity; standalone dev dependencies remain excluded from workspace resolution. The unchanged version number is intentional; this is a reviewed backport, NOT a published GLib 0.20 upgrade. RustSec may omit advisories for local packages; that omission is not proof of remediation. Evidence is the exact upstream patch and tests, not hiding the version. Keep this advisory documented until GTK3 dependency chain is replaced. Do not remove the tree check without review. Integrated locked builds and application-level regression remain pending.
+
+No release until full qualification. Other warnings and runtime checks remain outstanding.

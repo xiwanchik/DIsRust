@@ -1,5 +1,6 @@
 [workspace]
 resolver = "2"
+exclude = ["crates/vendor/glib"]
 members = ["crates/discord", "crates/rencord", "crates/voice", "apps/rustcord", "apps/setup", "crates/vendor/zbus_xml"]
 
 [workspace.package]
@@ -37,3 +38,6 @@ epaint = { path = "crates/vendor/epaint" }
 
 # Local compatibility patch: old AT-SPI consumers, patched quick-xml.
 zbus_xml = { path = "crates/vendor/zbus_xml" }
+
+# GLib 0.18.5 with exact upstream RUSTSEC-2024-0429 fix; see SECURITY_GLIB.md.
+glib = { path = "crates/vendor/glib" }

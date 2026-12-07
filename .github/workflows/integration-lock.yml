@@ -25,6 +25,15 @@ jobs:
           git diff --exit-code -- Cargo.lock
           git diff -- Cargo.lock > lock.diff
           sha256sum Cargo.lock > Cargo.lock.sha256
+      - name: Verify exact GLib backport source
+        run: |
+          test "$(git rev-parse HEAD:crates/vendor/glib)" = "e223bd3839e7e5be396978f59fa0dbc2c3868d30"
+          python3 - <<'PY'
+          import tomllib
+          with open('Cargo.lock','rb') as f:
+              glib = [p for p in tomllib.load(f)['package'] if p['name']=='glib']
+          assert len(glib)==1 and glib[0]['version']=='0.18.5' and 'source' not in glib[0], glib
+          PY
       - name: Check fixed versions
         run: |
           python3 - <<'PY'

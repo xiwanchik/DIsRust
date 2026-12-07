@@ -62,6 +62,9 @@ jobs:
             dist/*.tar.gz
             dist/*.tar.gz.sha256
 
+      - name: GLib optimized regression through application dependency
+        run: cargo test --locked --release -p rustcord --test glib_variant_iter
+
       - name: Test
         run: cargo test --locked -p discord -p rencord -p voice -p rustcord -p zbus_xml
 
