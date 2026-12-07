@@ -132,10 +132,11 @@ def main():
     parser.add_argument("--upstream", required=True, type=Path)
     parser.add_argument("--candidate", required=True, type=Path)
     parser.add_argument("--evidence", required=True, type=Path)
+    parser.add_argument("--host-netns", required=True)
     args = parser.parse_args()
     # Do not silently run an unqualified upstream client on the normal network.
-    if os.readlink("/proc/self/ns/net") == os.readlink("/proc/1/ns/net"):
-        raise SystemExit("requires a separate network namespace")
+    if os.getuid() == 0 or os.readlink("/proc/self/ns/net") == args.host_netns:
+        raise SystemExit("requires unprivileged user and separate network namespace")
     args.evidence.mkdir(parents=True, exist_ok=True)
     executables = {"upstream": args.upstream.resolve(strict=True), "candidate": args.candidate.resolve(strict=True)}
     report = {
