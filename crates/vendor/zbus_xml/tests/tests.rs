@@ -59,3 +59,15 @@ fn io_failure_is_reported() {
     let node = Node::try_from(include_str!("data/sample_object0.xml")).unwrap();
     assert!(matches!(node.to_writer(BrokenWriter), Err(zbus_xml::Error::QuickXmlSerialize(_))));
 }
+
+#[test]
+fn absent_optional_attributes_are_not_serialized_as_empty_strings() {
+    let input = r#"<node><interface name="org.example.Test"><method name="Call"><arg type="s"/></method></interface></node>"#;
+    let node = Node::try_from(input).unwrap();
+    let mut output = Vec::new();
+    node.to_writer(&mut output).unwrap();
+    let xml = std::str::from_utf8(&output).unwrap();
+    assert!(!xml.contains("direction=\"\""));
+    assert!(!xml.contains("name=\"\""));
+    assert_eq!(Node::try_from(xml).unwrap(), node);
+}

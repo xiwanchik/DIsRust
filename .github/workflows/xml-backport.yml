@@ -25,6 +25,8 @@ jobs:
           test "$(grep -c '^name = "quick-xml"$' Cargo.lock)" -eq 1
           grep -A1 '^name = "quick-xml"$' Cargo.lock | grep -Fx 'version = "0.41.0"'
       - name: Install audit tool
+        if: always()
         run: cargo install cargo-audit --version 0.23.0 --locked
       - name: Full dependency audit (must expose remaining blockers)
+        if: always()
         run: cargo audit --file Cargo.lock

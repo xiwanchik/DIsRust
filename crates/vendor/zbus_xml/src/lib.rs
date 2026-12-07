@@ -56,11 +56,11 @@ pub enum ArgDirection {
 /// An argument
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 pub struct Arg<'a> {
-    #[serde(rename = "@name")]
+    #[serde(rename = "@name", skip_serializing_if = "Option::is_none")]
     name: Option<String>,
     #[serde(rename = "@type", borrow)]
     ty: CompleteType<'a>,
-    #[serde(rename = "@direction")]
+    #[serde(rename = "@direction", skip_serializing_if = "Option::is_none")]
     direction: Option<ArgDirection>,
     #[serde(rename = "annotation", default)]
     annotations: Vec<Annotation>,
@@ -259,7 +259,7 @@ impl<'a> Interface<'a> {
 /// An introspection tree node (typically the root of the XML document).
 #[derive(Debug, Deserialize, Serialize, Clone, PartialEq)]
 pub struct Node<'a> {
-    #[serde(rename = "@name")]
+    #[serde(rename = "@name", skip_serializing_if = "Option::is_none")]
     name: Option<String>,
 
     #[serde(rename = "interface", default, borrow)]
