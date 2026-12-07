@@ -11,3 +11,7 @@ Additional hardening: signed attachment PUTs use a dedicated client with all red
 Previously observed: integrated DAVE/voice test step passed on 3e52e26; Windows locked release test step and Linux synthetic install/uninstall step passed on 9cf3169. These results do not qualify this combined commit.
 
 Remaining acceptance: committed lock, all platform tests and packaging, strict RustSec, runtime network and antivirus assessment, real isolated-account DAVE interoperability. Full integration is required before merge to main.
+
+## Resolved lock evidence
+
+CI run https://github.com/xiwanchik/DIsRust/actions/runs/47885205839 completed successfully for 04a74c10f65bccb779145f40281df593f4fa4ff0. All previous vulnerable package versions absent; RustSec scanned 929 packages, no counted vulnerabilities, 13 warnings. Exact lock reconstructed from CI unified diff with every hunk and context checked; SHA-256 verified against runner output: `a8aec2ea64d1a6ee897c62517a9940144fb131aa1f062c16bd4a4709e3a8c1cf`. Lock committed unchanged. Full workspace qualification still pending. The GLib unsoundness advisory remains open; a separate upstream backport experiment is not yet incorporated.

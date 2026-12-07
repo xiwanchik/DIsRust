@@ -1,4 +1,4 @@
-name: Combined dependency resolution
+name: Combined locked dependency audit
 on:
   push:
     branches: [security/integration]
@@ -19,10 +19,10 @@ jobs:
         with:
           persist-credentials: false
       - run: rustup toolchain install 1.100.1 --profile minimal
-      - name: Resolve candidate
+      - name: Verify committed lock
         run: |
-          cargo metadata --format-version 1 > metadata.json
-          cargo metadata --locked --format-version 1 > /dev/null
+          cargo metadata --locked --format-version 1 > metadata.json
+          git diff --exit-code -- Cargo.lock
           git diff -- Cargo.lock > lock.diff
           sha256sum Cargo.lock > Cargo.lock.sha256
       - name: Check fixed versions
