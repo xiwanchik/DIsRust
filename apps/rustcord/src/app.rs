@@ -4329,7 +4329,10 @@ impl eframe::App for RustCord {
         // With nothing on screen that changes by itself (no toast, nobody
         // typing, no call or stream), a slow heartbeat is enough: everything
         // else redraws when its event arrives.
-        let lively = !self.toasts.is_empty() || self.store.typing.values().any(|t| !t.is_empty()) || self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
+        // Prune regardless of other activity (short-circuiting the boolean
+        // expression must not leave expired typing entries behind).
+        let typing_active = self.store.prune_typing(Instant::now());
+        let lively = !self.toasts.is_empty() || typing_active || self.voice.is_some() || self.go_live.is_some() || !self.watching.is_empty();
         let every = if self.audio.is_playing() {
             150
         } else if lively {
