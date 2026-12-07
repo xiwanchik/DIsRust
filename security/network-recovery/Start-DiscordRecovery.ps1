@@ -1,6 +1,6 @@
 # Optional, explicitly launched Windows pilot. Never run from an automatic updater.
 [CmdletBinding()]
-param([string]$ArchivePath, [switch]$VerifyOnly, [switch]$Voice, [int]$ParentPid = 0)
+param([string]$ArchivePath, [switch]$VerifyOnly, [switch]$Voice, [int]$ParentPid = 0, [switch]$AllowSystemWidePilot)
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $release = 'https://github.com/Flowseal/zapret-discord-youtube/releases/download/2.0.0/zapret-discord-youtube-2.0.0.zip'
@@ -63,8 +63,14 @@ function Get-VerifiedArchive([string]$stage) {
     $matches = @($roots | Where-Object { Test-Path -LiteralPath (Join-Path $_ 'bin\winws2.exe') -PathType Leaf })
     if ($matches.Count -ne 1) { throw 'Unexpected release directory structure.' }
     $root = $matches[0]
-    foreach ($required in @('bin\winws2.exe','bin\WinDivert.dll','bin\WinDivert64.sys','bin\cygwin1.dll','lua\blobs.lua','lua\zapret-lib.lua','lua\zapret-antidpi.lua','lists\ipset-exclude.txt','LICENSE.txt')) {
+    foreach ($required in @('bin\winws2.exe','bin\WinDivert.dll','bin\WinDivert64.sys','bin\cygwin1.dll','lua\blobs.lua','lua\zapret-lib.lua','lua\zapret-antidpi.lua','lists\ipset-exclude.txt')) {
         if (-not (Test-Path -LiteralPath (Join-Path $root $required) -PathType Leaf)) { throw "Required upstream file missing: $required" }
+    }
+    # The published ZIP omits LICENSE.txt; preserve the separately pinned source notice.
+    $notice = Join-Path $PSScriptRoot 'Flowseal-LICENSE.txt'
+    if (-not (Test-Path -LiteralPath $notice -PathType Leaf)) { throw 'Missing original upstream license notice.' }
+    if (-not (Test-Path -LiteralPath (Join-Path $root 'LICENSE.txt'))) {
+        Copy-Item -LiteralPath $notice -Destination (Join-Path $root 'LICENSE.txt')
     }
     return $root
 }
@@ -103,6 +109,7 @@ $stage = $null
 $owner = $null
 try {
     if (-not $VerifyOnly) {
+        if (-not $AllowSystemWidePilot) { throw 'System-wide engine disabled: application-only isolation is not qualified. VerifyOnly is safe.' }
         if ($ParentPid -gt 0) {
             $owner = Get-Process -Id $ParentPid -ErrorAction Stop
             if ($owner.ProcessName -ne 'disrust' -or $owner.HasExited) { throw 'The DIsRust parent is not running.' }

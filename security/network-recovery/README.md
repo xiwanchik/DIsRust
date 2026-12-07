@@ -1,12 +1,22 @@
+# Network recovery — isolation required
+
+**Current gate:** the application cannot launch the global WinDivert profile. Its delayed connection hint opens this documentation only. The optional helper rejects execution unless the user explicitly opts into the SYSTEM-WIDE laboratory mode using `-AllowSystemWidePilot`; that mode is not application-isolated and must not be used as the default. `-VerifyOnly` only inspects the pinned ZIP and driver signature, without starting it. No administrator access needed for normal client use.
+
+The first archive check (47919847377) failed because the official ZIP omitted LICENSE.txt. The source notice from the pinned upstream commit is retained as Flowseal-LICENSE.txt and copied into the extracted staging area if absent. This does not independently establish safety or licensing compliance of all binaries.
+
+The new Rust isolation laboratory in security/network-isolation models a bounded ownership gate and tests it separately from the packet engine. It does not intercept, alter, or redirect packets. See its README for limitations and production acceptance.
+
+## Historical system-wide pilot (not the supported client integration)
+
 # Optional Discord network recovery — Windows pilot
 
-DIsRust first uses its ordinary connection. When the initial login document has not arrived for 12 seconds, or the native gateway remains connecting/reconnecting, a recovery bar appears. It does not interpret a login refusal, captcha, or fatal account error as DPI blocking. Demo does not use this feature. A user click opens the optional reviewed companion through standard Windows UAC; no background auto-elevation. The login page may also arrive while individual assets fail; for this pilot launch the helper manually in that case.
+DIsRust first uses its ordinary connection. When the initial login document has not arrived for 12 seconds, or the native gateway remains connecting/reconnecting, a recovery bar appears. It does not interpret a login refusal, captcha, or fatal account error as DPI blocking. Demo does not use this feature. The initial pilot proposed a user click to elevate the companion; that launcher has now been removed. The login page may also arrive while individual assets fail; for this pilot launch the helper manually in that case.
 
 ## Setup
 
 This is a draft engineering pilot, not enabled by default and not part of the ordinary installer. Review the two scripts in this directory. From an administrator Windows PowerShell, run `./Install-Recovery.ps1` from this directory. It only copies the reviewed script into a new Program Files folder; no engine, driver or service is installed. It refuses to overwrite an existing folder. Use the same commit as the client so the exact script bytes match. Do not disable antivirus, driver signature enforcement or PowerShell policy to run the pilot. If local policy prohibits the unsigned script, stop and report it.
 
-The client uses Windows known folders, rejects reparse points for the helper directory/file, verifies exact embedded script contents, and launches system PowerShell with a fixed script path and parent PID after consent. This relies on the default administrative ACL of Program Files; ACL and race review are still required before default distribution. Main client remains unelevated.
+The earlier native launcher is removed. Main client remains unelevated.
 
 ## Adaptive behavior
 

@@ -10,4 +10,5 @@ $source = Join-Path $PSScriptRoot 'Start-DiscordRecovery.ps1'
 if (-not (Test-Path -LiteralPath $source -PathType Leaf)) { throw 'Missing reviewed helper source.' }
 $null = New-Item -ItemType Directory -Path $dir
 Copy-Item -LiteralPath $source -Destination (Join-Path $dir 'Start-DiscordRecovery.ps1')
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Flowseal-LICENSE.txt') -Destination (Join-Path $dir 'Flowseal-LICENSE.txt')
 Write-Host "Installed the optional script in $dir. No driver or service was installed."
