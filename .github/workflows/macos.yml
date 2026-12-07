@@ -7,7 +7,7 @@ name: macOS build
 
 on:
   push:
-    branches: [main, macos, candidate/qualification, fix/video-instance]
+    branches: [main, macos, candidate/qualification, fix/video-instance, security/session-media]
   pull_request:
   workflow_dispatch:
 
