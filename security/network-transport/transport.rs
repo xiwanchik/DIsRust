@@ -54,7 +54,11 @@ fn initial<R: Read, W: Write>(input: &mut R, out: &mut W, mode: Mode) -> io::Res
     write_initial(header, &payload, mode, out)
 }
 
-fn relay(mut client: TcpStream, mut server: TcpStream, mode: Mode) -> io::Result<bool> {
+fn relay(client: TcpStream, server: TcpStream, mode: Mode) -> io::Result<bool> {
+    relay_bounded(client, server, mode, Duration::from_secs(20))
+}
+
+fn relay_bounded(mut client: TcpStream, mut server: TcpStream, mode: Mode, lifetime: Duration) -> io::Result<bool> {
     // Lab-only timeouts. A production transport needs independent cancellation
     // and a long-lived idle policy appropriate for Discord gateway connections.
     for s in [&client, &server] {
@@ -63,10 +67,24 @@ fn relay(mut client: TcpStream, mut server: TcpStream, mode: Mode) -> io::Result
         s.set_nodelay(true)?;
     }
     let (mut client_write, mut server_read) = (client.try_clone()?, server.try_clone()?);
+    let (cancel_client, cancel_server) = (client.try_clone()?, server.try_clone()?);
+    let (done, finished) = std::sync::mpsc::channel::<()>();
+    let watchdog = std::thread::spawn(move || {
+        if finished.recv_timeout(lifetime).is_err() {
+            let _ = cancel_client.shutdown(Shutdown::Both);
+            let _ = cancel_server.shutdown(Shutdown::Both);
+            true
+        } else {
+            false
+        }
+    });
     let response = std::thread::spawn(move || {
         let result = io::copy(&mut server_read, &mut client_write);
         let _ = client_write.shutdown(Shutdown::Write);
-        if result.is_err() { let _ = server_read.shutdown(Shutdown::Both); }
+        if result.is_err() {
+            let _ = server_read.shutdown(Shutdown::Both);
+            let _ = client_write.shutdown(Shutdown::Both);
+        }
         result
     });
     let sent = (|| {
@@ -79,8 +97,13 @@ fn relay(mut client: TcpStream, mut server: TcpStream, mode: Mode) -> io::Result
         let _ = server.shutdown(Shutdown::Both);
         let _ = client.shutdown(Shutdown::Both);
     }
-    let received = response.join().map_err(|_| io::Error::other("relay worker panicked"))?;
-    received?;
+    let received = response.join();
+    let _ = done.send(());
+    let timed_out = watchdog.join().map_err(|_| io::Error::other("watchdog panicked"))?;
+    if timed_out {
+        return Err(io::Error::new(io::ErrorKind::TimedOut, "relay lifetime exceeded"));
+    }
+    received.map_err(|_| io::Error::other("relay worker panicked"))??;
     sent
 }
 
@@ -158,6 +181,33 @@ mod tests {
         assert!(initial(&mut input, &mut out, Mode::Reframe).is_err());
         assert!(out.is_empty());
     }
+    #[test]
+    fn stalled_handshake_cannot_hold_relay_forever() {
+        let input = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _peer = TcpStream::connect(input.local_addr().unwrap()).unwrap();
+        let (client, _) = input.accept().unwrap();
+        let output = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = TcpStream::connect(output.local_addr().unwrap()).unwrap();
+        let (_remote, _) = output.accept().unwrap();
+        let started = std::time::Instant::now();
+        let result = relay_bounded(client, server, Mode::Reframe, Duration::from_millis(200));
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
+    #[test]
+    fn stalled_direct_relay_is_also_bounded() {
+        let input = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _peer = TcpStream::connect(input.local_addr().unwrap()).unwrap();
+        let (client, _) = input.accept().unwrap();
+        let output = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = TcpStream::connect(output.local_addr().unwrap()).unwrap();
+        let (_remote, _) = output.accept().unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(relay_bounded(client, server, Mode::Direct, Duration::from_millis(200)).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert!(started.elapsed() < Duration::from_secs(3));
+    }
+
     #[test]
     fn direct_mode_consumes_nothing() {
         let mut input = &[1,2,3][..];
