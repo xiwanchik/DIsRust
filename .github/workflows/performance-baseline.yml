@@ -1,0 +1,51 @@
+name: Offline Linux performance baseline
+on:
+  push:
+    branches: [perf/baseline]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: xiwanchik/DIsRust
+          ref: 253a96d7ff70c590029349dac22277ea350fc596
+          path: upstream-source
+          persist-credentials: false
+      - name: System libraries and pinned compiler
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config cmake nasm libwebkit2gtk-4.1-dev libgtk-3-dev libasound2-dev libdbus-1-dev libssl-dev libxdo-dev xvfb xdotool libxkbcommon-x11-0 libgl1-mesa-dri libglx-mesa0 libegl-mesa0
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustc --version --verbose
+          lscpu
+      - name: Fetch locked dependencies
+        run: |
+          cargo +1.100.1 fetch --locked
+          (cd upstream-source && cargo +1.100.1 fetch --locked)
+      - name: Compile exact source offline
+        shell: bash
+        run: |
+          set -eu
+          # Compiler/build scripts run with no external network and ordinary user privileges.
+          sudo unshare --net -- runuser -u "$USER" -- env "PATH=$PATH" "HOME=$HOME" "CARGO_HOME=$HOME/.cargo" "RUSTUP_HOME=$HOME/.rustup" cargo +1.100.1 build --offline --locked --release -p rustcord
+          cd upstream-source
+          sudo unshare --net -- runuser -u "$USER" -- env "PATH=$PATH" "HOME=$HOME" "CARGO_HOME=$HOME/.cargo" "RUSTUP_HOME=$HOME/.rustup" cargo +1.100.1 build --offline --locked --release -p rustcord
+      - name: Compare offline demos
+        run: |
+          mkdir -p perf-evidence
+          sudo unshare --net -- runuser -u "$USER" -- env PATH=/usr/bin:/bin python3 performance/compare.py --upstream upstream-source/target/release/rustcord --candidate target/release/disrust --evidence perf-evidence
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: offline-performance-baseline
+          path: perf-evidence/
+          if-no-files-found: warn
+          retention-days: 7
