@@ -74,9 +74,13 @@ enum SessionEnd {
 /// Is this an address the login token may be sent to (RESUME carries it)?
 /// Only Discord's own gateways, over TLS: `wss://` on discord.gg.
 fn is_discord_gateway(url: &str) -> bool {
-    let Some(rest) = url.strip_prefix("wss://") else { return false };
-    let host = rest.split(['/', '?', ':']).next().unwrap_or_default().to_ascii_lowercase();
-    host == "discord.gg" || host.ends_with(".discord.gg")
+    let Ok(url) = reqwest::Url::parse(url) else { return false };
+    if url.scheme() != "wss" || !url.username().is_empty() || url.password().is_some()
+        || url.port_or_known_default() != Some(443) || url.fragment().is_some()
+    {
+        return false;
+    }
+    url.host_str().is_some_and(|host| host == "discord.gg" || host.ends_with(".discord.gg"))
 }
 
 #[derive(Default)]
@@ -534,6 +538,10 @@ async fn session<F>(
 where
     F: Fn(GatewayEvent) + Send + Sync,
 {
+    // Validate the final URL before sending account credentials on this connection.
+    if !is_discord_gateway(url) {
+        return SessionEnd::Fatal("Untrusted Discord gateway address".into());
+    }
     // Big accounts get a READY of tens of MB without compression.
     let mut config = tokio_tungstenite::tungstenite::protocol::WebSocketConfig::default();
     config.max_message_size = Some(256 << 20);
@@ -829,6 +837,11 @@ mod tests {
         assert!(!is_discord_gateway("wss://discord.gg.evil.example"));
         assert!(!is_discord_gateway("wss://evil.example/discord.gg"));
         assert!(!is_discord_gateway("wss://notdiscord.gg"));
+        assert!(!is_discord_gateway("wss://discord.gg:443@evil.example/"));
+        assert!(!is_discord_gateway("wss://user@gateway.discord.gg/"));
+        assert!(!is_discord_gateway("wss://gateway.discord.gg:444/"));
+        assert!(!is_discord_gateway("wss://gateway.discord.gg/#fragment"));
+        assert!(is_discord_gateway("wss://gateway.discord.gg:443/"));
     }
 
     #[test]

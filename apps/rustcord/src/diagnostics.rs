@@ -44,10 +44,10 @@ impl Write for Tee {
 }
 
 /// Developer hooks (`RUSTCORD_DEV_VIEW`, `RUSTCORD_DEV_INPUT`, `RUSTCORD_DUMP_API`…)
-/// work in debug builds, or a release built with `--features dev-hooks`. In a
-/// normal release build they are ignored: some of them can act as you (replay
+/// work in debug builds only. In every release build they are ignored:
+/// some of them can act as you (replay
 /// clicks and typing from a file) or write account data to disk.
-const DEV_HOOKS: bool = cfg!(any(debug_assertions, feature = "dev-hooks"));
+const DEV_HOOKS: bool = cfg!(debug_assertions);
 
 /// A developer hook's environment variable (see [`DEV_HOOKS`]).
 pub fn dev_var(name: &str) -> Result<String, std::env::VarError> {
@@ -79,7 +79,7 @@ pub fn set_debug(on: bool) {
 /// hook and the Windows crash handler.
 pub fn init() {
     STARTED.get_or_init(std::time::Instant::now);
-    let dir = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.config_dir().to_path_buf());
+    let dir = directories::ProjectDirs::from("dev", "DIsRust", "DIsRust").map(|d| d.config_dir().to_path_buf());
     // A side-by-side test instance (`RUSTCORD_KEEP_OTHERS`) keeps its own file, so it never
     // wipes or blocks the log of the RustCord being used. If the usual file cannot be
     // replaced (left behind by another account or a sandbox), a second name is used.
@@ -101,7 +101,7 @@ pub fn init() {
     });
     // (RustCord's own crates are let through at debug, for Settings → Voice & Video →
     // Debug logging; `set_debug` holds everything at info until that is switched on.)
-    let mut builder = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,rustcord=debug,discord=debug,voice=debug,rencord=debug,wgpu=warn,naga=warn"));
+    let mut builder = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,disrust=debug,discord=debug,voice=debug,rencord=debug,wgpu=warn,naga=warn"));
     // The network libraries never log below info, whatever RUST_LOG says: at
     // trace they write whole frames and requests, and the gateway's IDENTIFY
     // and RESUME carry the login token.
@@ -181,7 +181,7 @@ mod windows_crash {
     }
 }
 
-/// Close other running RustCord windows (asked politely first, then forced).
+/// Request a graceful close through DIsRust-specific instance IPC.
 /// Skipped when `RUSTCORD_KEEP_OTHERS` is set (used for side-by-side testing).
 pub fn close_other_instances() {
     if std::env::var_os("RUSTCORD_KEEP_OTHERS").is_some() {
@@ -191,7 +191,6 @@ pub fn close_other_instances() {
     crate::linux::replace_running();
     #[cfg(windows)]
     {
-        use std::os::windows::process::CommandExt;
         // Through their tray icon first: the one polite close that makes a
         // RustCord quit rather than go to the tray (see `tray::ask_others_to_quit`).
         let quitting = crate::tray::ask_others_to_quit();
@@ -202,38 +201,8 @@ pub fn close_other_instances() {
                 std::thread::sleep(std::time::Duration::from_millis(100));
             }
         }
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        let me = std::process::id().to_string();
-        let run = |force: bool| {
-            // Exactly this program: not its setup, uninstaller or anything
-            // else whose name starts the same.
-            let mut args = vec!["/FI", "IMAGENAME eq rustcord.exe"];
-            let pid_filter = format!("PID ne {me}");
-            args.push("/FI");
-            args.push(&pid_filter);
-            if force {
-                args.push("/F");
-            }
-            // taskkill exits 0 even when nothing matched ("INFO: No tasks
-            // running…"), so only a SUCCESS line means a window was asked to
-            // close; otherwise there's nothing to wait for.
-            // Windows' own taskkill, by its full path (not whatever PATH finds).
-            let system = std::env::var_os("SystemRoot").unwrap_or_else(|| r"C:\Windows".into());
-            std::process::Command::new(std::path::Path::new(&system).join(r"System32\taskkill.exe"))
-                .args(&args)
-                .creation_flags(CREATE_NO_WINDOW)
-                .stderr(std::process::Stdio::null())
-                .output()
-                .map(|o| o.status.success() && String::from_utf8_lossy(&o.stdout).contains("SUCCESS"))
-                .unwrap_or(false)
-        };
-        // Then taskkill for any left (versions before 0.4.41): a polite close
-        // (WM_CLOSE) so settings get saved, then forced.
-        if run(false) {
-            log::info!("asked older RustCord windows to close");
-            std::thread::sleep(std::time::Duration::from_millis(1500));
-            run(true);
-        }
+        // Do not terminate arbitrary executables by their image name.
+        // A nonresponsive instance is left alone; only DIsRust tray IPC is used.
     }
 }
 

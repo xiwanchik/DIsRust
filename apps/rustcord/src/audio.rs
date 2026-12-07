@@ -53,7 +53,16 @@ fn decode(bytes: Arc<[u8]>) -> Result<Decoder<Cursor<Arc<[u8]>>>, String> {
     })
 }
 
+/// One attachment occurrence; file bytes remain shared by URL.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct AudioKey {
+    pub message: discord::model::Id,
+    pub snapshot: Option<usize>,
+    pub attachment: discord::model::Id,
+}
+
 pub struct Playing {
+    key: AudioKey,
     pub url: String,
     sink: Sink,
     pub duration: Option<Duration>,
@@ -65,8 +74,8 @@ pub struct AudioPlayer {
     pub current: Option<Playing>,
     /// Downloaded files by URL.
     pub cache: HashMap<String, Arc<[u8]>>,
-    /// URL RustCord is downloading in order to play it.
-    pub waiting_for: Option<String>,
+    /// Latest selected occurrence awaiting a shared download.
+    waiting_for: Option<(AudioKey, String)>,
     pub muted: bool,
     /// Discord's own sounds by their name in Discord's client ("user_join"…),
     /// downloaded from Discord once and kept in the cache folder.
@@ -197,7 +206,7 @@ impl Cue {
 
     /// Where the downloaded sound is kept.
     fn file(self) -> Option<std::path::PathBuf> {
-        directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.cache_dir().join("sounds").join(format!("{}.mp3", self.asset().0)))
+        directories::ProjectDirs::from("dev", "DIsRust", "DIsRust").map(|d| d.cache_dir().join("sounds").join(format!("{}.mp3", self.asset().0)))
     }
 }
 
@@ -209,9 +218,24 @@ pub struct TrackState {
 }
 
 impl AudioPlayer {
-    pub fn state(&self, url: &str) -> TrackState {
-        let loading = self.waiting_for.as_deref() == Some(url);
-        match self.current.as_ref().filter(|p| p.url == url) {
+    /// Stop session-specific media and release downloaded private audio.
+    /// Keep only public Discord cue bytes and the user's mute preference.
+    pub fn clear_session(&mut self) {
+        self.waiting_for = None;
+        if let Some(old) = self.current.take() {
+            old.sink.stop();
+        }
+        if let Some((_, sink)) = self.ring.take() {
+            sink.stop();
+        }
+        // Detached soundboard effects use this same mixer/output.
+        self.output = None;
+        self.cache.clear();
+    }
+
+    pub fn state(&self, key: AudioKey, url: &str) -> TrackState {
+        let loading = self.waiting_for.as_ref().is_some_and(|(k, u)| *k == key && u == url);
+        match self.current.as_ref().filter(|p| p.key == key && p.url == url) {
             Some(p) if !p.sink.empty() => TrackState {
                 playing: !p.sink.is_paused(),
                 loading,
@@ -228,7 +252,7 @@ impl AudioPlayer {
     }
 
     /// Start playing `url` from bytes. Errors are human-readable.
-    pub fn start(&mut self, url: &str, bytes: Arc<[u8]>) -> Result<(), String> {
+    pub fn start(&mut self, key: AudioKey, url: &str, bytes: Arc<[u8]>) -> Result<(), String> {
         self.waiting_for = None;
         if let Some(old) = self.current.take() {
             old.sink.stop();
@@ -252,6 +276,7 @@ impl AudioPlayer {
         sink.play(); // force start - connect_new can leave it paused on first open
 
         self.current = Some(Playing {
+            key,
             url: url.to_string(),
             sink,
             duration,
@@ -276,19 +301,29 @@ impl AudioPlayer {
         Ok(sink)
     }
 
-    /// Remember a downloaded audio file. Only the last few are kept: each
-    /// is the whole file, and they used to pile up for the whole session.
+    /// Keep up to three files, with a combined payload budget of 128 MiB.
+    /// The active decoder holds its own Arc, so eviction does not stop playback.
     pub fn remember(&mut self, url: String, bytes: Arc<[u8]>) {
-        if self.cache.len() >= 3 {
-            let playing = self.current.as_ref().map(|p| p.url.clone());
-            self.cache.retain(|u, _| Some(u) == playing.as_ref());
+        self.remember_with_limit(url, bytes, 128 * 1024 * 1024);
+    }
+
+    fn remember_with_limit(&mut self, url: String, bytes: Arc<[u8]>, limit: usize) {
+        if bytes.len() > limit {
+            return;
+        }
+        self.cache.remove(&url);
+        let available = limit - bytes.len();
+        if self.cache.len() >= 3 || self.cache.values().map(|b| b.len()).sum::<usize>() > available {
+            let playing = self.current.as_ref().map(|p| p.url.as_str());
+            self.cache.retain(|u, b| Some(u.as_str()) == playing && b.len() <= available);
         }
         self.cache.insert(url, bytes);
     }
 
     /// Play/pause. Returns `Some(url)` if the bytes still need downloading.
-    pub fn toggle(&mut self, url: &str) -> Result<Option<String>, String> {
-        if let Some(p) = self.current.as_ref().filter(|p| p.url == url && !p.sink.empty()) {
+    pub fn toggle(&mut self, key: AudioKey, url: &str) -> Result<Option<String>, String> {
+        if let Some(p) = self.current.as_ref().filter(|p| p.key == key && p.url == url && !p.sink.empty()) {
+            self.waiting_for = None;
             if p.sink.is_paused() {
                 p.sink.play();
             } else {
@@ -297,26 +332,37 @@ impl AudioPlayer {
             return Ok(None);
         }
         match self.cache.get(url).cloned() {
-            Some(bytes) => self.start(url, bytes).map(|_| None),
+            Some(bytes) => self.start(key, url, bytes).map(|_| None),
             None => {
-                self.waiting_for = Some(url.to_string());
-                Ok(Some(url.to_string()))
+                let already_waiting = self.waiting_for.as_ref().is_some_and(|(_, u)| u == url);
+                self.waiting_for = Some((key, url.to_string()));
+                Ok((!already_waiting).then(|| url.to_string()))
             }
         }
     }
 
-    pub fn seek(&mut self, url: &str, fraction: f32) {
+    /// Ignore completions for files that are no longer selected. For the
+    /// same URL, the latest selected occurrence owns the shared download.
+    pub fn take_waiting_for(&mut self, url: &str) -> Option<AudioKey> {
+        if self.waiting_for.as_ref().is_some_and(|(_, u)| u == url) {
+            self.waiting_for.take().map(|(key, _)| key)
+        } else {
+            None
+        }
+    }
+
+    pub fn seek(&mut self, key: AudioKey, url: &str, fraction: f32) {
         let fraction = fraction.clamp(0.0, 1.0);
 
         // track already ended: the sink is empty and seeking it does nothing, so start it again first (same as pressing play on a finished track)
-        let ended = self.current.as_ref().is_some_and(|p| p.url == url && p.sink.empty());
+        let ended = self.current.as_ref().is_some_and(|p| p.key == key && p.url == url && p.sink.empty());
         if ended {
             if let Some(bytes) = self.cache.get(url).cloned() {
-                let _ = self.start(url, bytes);
+                let _ = self.start(key, url, bytes);
             }
         }
 
-        if let Some(p) = self.current.as_ref().filter(|p| p.url == url) {
+        if let Some(p) = self.current.as_ref().filter(|p| p.key == key && p.url == url) {
             if let Some(d) = p.duration {
                 let _ = p.sink.try_seek(d.mul_f32(fraction));
             }
@@ -471,5 +517,89 @@ mod tests {
         assert_eq!(Cue::FILES[..Cue::ALL.len()], Cue::ALL);
         assert_eq!(Cue::from_url(&Cue::Message.url()), Some(Cue::Message));
         assert_eq!(Cue::from_url("https://discord.com/assets/other.mp3"), None);
+    }
+}
+
+#[cfg(test)]
+mod occurrence_tests {
+    use super::*;
+    use discord::model::Id;
+
+    fn key(message: u64) -> AudioKey {
+        AudioKey { message: Id(message), snapshot: None, attachment: Id(901) }
+    }
+
+    #[test]
+    fn shared_download_belongs_only_to_selected_occurrence() {
+        let mut player = AudioPlayer::default();
+        assert_eq!(player.toggle(key(1), "same").unwrap().as_deref(), Some("same"));
+        assert!(player.state(key(1), "same").loading);
+        assert!(!player.state(key(2), "same").loading);
+        assert!(player.toggle(key(2), "same").unwrap().is_none());
+        assert!(!player.state(key(1), "same").loading);
+        assert!(player.state(key(2), "same").loading);
+        assert_eq!(player.take_waiting_for("same"), Some(key(2)));
+        assert_eq!(player.take_waiting_for("same"), None);
+    }
+
+    #[test]
+    fn unrelated_completion_does_not_clear_new_selection() {
+        let mut player = AudioPlayer::default();
+        assert!(player.toggle(key(1), "old").unwrap().is_some());
+        assert!(player.toggle(key(2), "new").unwrap().is_some());
+        assert_eq!(player.take_waiting_for("old"), None);
+        assert!(player.state(key(2), "new").loading);
+        assert_eq!(player.take_waiting_for("new"), Some(key(2)));
+    }
+
+    #[test]
+    fn session_clear_discards_private_bytes_and_pending_selection() {
+        let mut player = AudioPlayer::default();
+        player.remember("private".into(), Arc::from([1u8, 2, 3].as_slice()));
+        player.toggle(key(1), "pending").unwrap();
+        player.cue_sounds.insert("mute", Arc::from([4u8].as_slice()));
+        player.muted = true;
+        player.clear_session();
+        assert!(player.cache.is_empty());
+        assert_eq!(player.take_waiting_for("pending"), None);
+        assert!(!player.state(key(1), "pending").loading);
+        assert!(player.current.is_none());
+        assert!(player.output.is_none());
+        assert!(player.muted);
+        assert!(player.cue_sounds.contains_key("mute"));
+    }
+
+    #[test]
+    fn audio_cache_counts_bytes_and_replacements() {
+        let mut p = AudioPlayer::default();
+        p.remember_with_limit("a".into(), Arc::from(vec![1u8; 6]), 10);
+        p.remember_with_limit("b".into(), Arc::from(vec![2u8; 4]), 10);
+        p.remember_with_limit("a".into(), Arc::from(vec![3u8; 6]), 10);
+        assert_eq!(p.cache.len(), 2);
+        assert_eq!(p.cache["a"][0], 3);
+        p.remember_with_limit("c".into(), Arc::from(vec![4u8; 7]), 10);
+        assert_eq!(p.cache.len(), 1);
+        p.remember_with_limit("large".into(), Arc::from(vec![0u8; 11]), 10);
+        assert_eq!(p.cache.len(), 1);
+        assert_eq!(p.cache["c"].len(), 7);
+    }
+
+    #[test]
+    fn audio_cache_retains_at_most_three_small_files() {
+        let mut p = AudioPlayer::default();
+        for n in 0..20 {
+            p.remember_with_limit(n.to_string(), Arc::from(vec![0u8; 1]), 100);
+            assert!(p.cache.len() <= 3);
+        }
+    }
+
+    #[test]
+    fn forwarded_snapshot_has_independent_identity() {
+        let mut player = AudioPlayer::default();
+        let normal = key(1);
+        let forwarded = AudioKey { snapshot: Some(0), ..normal };
+        player.toggle(forwarded, "same").unwrap();
+        assert!(!player.state(normal, "same").loading);
+        assert!(player.state(forwarded, "same").loading);
     }
 }

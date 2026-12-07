@@ -5,6 +5,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# Keep the Cargo package name for existing workspace commands.
+[[bin]]
+name = "disrust"
+path = "src/main.rs"
+
 [dependencies]
 discord = { path = "../../crates/discord" }
 rencord = { path = "../../crates/rencord" }
@@ -55,11 +60,15 @@ tiny-skia = "0.11"
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
 
+# Encrypt the Unix account cache with an OS-keyring-protected key.
+[target.'cfg(unix)'.dependencies]
+ring = "0.17.14"
+zeroize = "1"
+
 [features]
 # Developer aid: track who owns the heap (see src/memprof.rs).
 memprof = []
-# Developer hooks (RUSTCORD_DEV_VIEW, RUSTCORD_DEV_INPUT, RUSTCORD_DUMP_API…) in a
-# release build; debug builds always have them (see src/diagnostics.rs).
+# Legacy compatibility flag; developer hooks are never enabled in release builds.
 dev-hooks = []
 
 [build-dependencies]

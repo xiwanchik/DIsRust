@@ -1,0 +1,5 @@
+# Image cache budget correction
+
+Base 8a45054ba853597dff9d6f94b346c4d73de3e7c4 (PR #7). Previously network completions evicted all ready entries until the total was below 36 MiB, including the just-loaded file. An individual legal 48–64 MiB image could therefore never reach the decoder and repeatedly download. Disk cache hits bypassed the same byte budget altogether. Both completion paths now use one eviction helper; retain the completed file and evict older ready files first. A single legal oversized image may temporarily exceed the 48 MiB ordinary budget, up to the existing 64 MiB per-download limit. Normal fills still use the existing 48/36 MiB watermarks. Existing TTL, privacy rules, decode limits, and UI unchanged. The cache budget covers owned Ready bytes, not all in-flight buffers or shared decoder references. Four small synthetic regression tests added, including forgotten completion. No benchmark improvement is claimed; CI required.
+
+Remaining: stale in-flight generation identity, decoder queue cancellation, decoded/GPU budget, and actual workload measurements. No dependency changes.

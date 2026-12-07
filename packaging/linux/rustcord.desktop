@@ -1,10 +1,10 @@
 [Desktop Entry]
 Type=Application
-Name=RustCord
+Name=DIsRust
 GenericName=Discord Client
 Comment=A lightweight, native Discord client
-Exec=rustcord
-Icon=rustcord
+Exec=disrust
+Icon=disrust
 Terminal=false
 Categories=Network;InstantMessaging;Chat;
-StartupWMClass=rustcord
+StartupWMClass=disrust
