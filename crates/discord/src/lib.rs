@@ -10,6 +10,7 @@ pub mod http;
 pub mod model;
 pub mod ratelimit;
 pub mod reqlog;
+mod rest_transport;
 pub mod settings_proto;
 pub mod shape;
 pub mod spotify;

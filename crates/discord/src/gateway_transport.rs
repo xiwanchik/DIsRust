@@ -47,7 +47,7 @@ impl AsyncWrite for GatewayIo {
     }
 }
 
-async fn reframe_initial<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(input: &mut R, out: &mut W) -> io::Result<()> {
+pub(crate) async fn reframe_initial<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(input: &mut R, out: &mut W) -> io::Result<()> {
     let mut header = [0; 5];
     input.read_exact(&mut header).await?;
     let len = u16::from_be_bytes([header[3], header[4]]) as usize;

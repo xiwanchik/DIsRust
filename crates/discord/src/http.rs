@@ -46,6 +46,9 @@ impl ApiError {
 pub struct Http {
     /// Talks to discord.com with the web client's headers.
     client: Client,
+    /// Experimental route chosen once per Http session using only public probes.
+    recovery: std::sync::Arc<tokio::sync::OnceCell<Option<crate::rest_transport::Recovery>>>,
+    experimental_recovery: bool,
     /// Plain client for everything else (CDN downloads, themes): no Discord headers.
     plain: Client,
     // Signed file uploads must never resend their body to a redirect target.
@@ -440,15 +443,19 @@ fn sends_origin(method: &Method) -> bool {
     *method != Method::GET && *method != Method::HEAD
 }
 
+fn discord_client_builder() -> reqwest::ClientBuilder {
+    Client::builder()
+        .user_agent(crate::fingerprint::user_agent())
+        .default_headers(discord_headers())
+        // Account credentials and request bodies must not follow redirects.
+        // Non-authenticated CDN/theme requests use the separate plain client.
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(30))
+}
+
 impl Http {
     pub fn new(token: Option<String>) -> Self {
-        let client = Client::builder()
-            .user_agent(crate::fingerprint::user_agent())
-            .default_headers(discord_headers())
-            // Account credentials and request bodies must not follow redirects.
-            // Non-authenticated CDN/theme requests use the separate plain client.
-            .redirect(reqwest::redirect::Policy::none())
-            .timeout(Duration::from_secs(30))
+        let client = discord_client_builder()
             .build()
             .expect("failed to build HTTP client");
         let plain = Client::builder()
@@ -465,7 +472,7 @@ impl Http {
             .timeout(Duration::from_secs(60))
             .build()
             .expect("failed to build upload client");
-        Self { client, plain, upload, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), spotify: Default::default() }
+        Self { client, recovery: Default::default(), experimental_recovery: std::env::var("DISRUST_EXPERIMENTAL_REST_REFRAME").as_deref() == Ok("1"), plain, upload, token: std::sync::Arc::new(std::sync::RwLock::new(token)), login: Default::default(), spotify: Default::default() }
     }
 
     /// Discord replaced the login token (see the gateway's `TokenRefreshed`):
@@ -531,9 +538,15 @@ impl Http {
     }
 
     /// A request to Discord's API, with the headers a browser adds for it.
-    fn discord_request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+    async fn discord_request(&self, method: Method, url: &str) -> reqwest::RequestBuilder {
+        let client = if self.experimental_recovery {
+            self.recovery.get_or_init(|| crate::rest_transport::recover(&self.client, discord_client_builder()))
+                .await.as_ref().map(|r| &r.client).unwrap_or(&self.client)
+        } else {
+            &self.client
+        };
         let origin = sends_origin(&method);
-        let req = self.client.request(method, url);
+        let req = client.request(method, url);
         if origin {
             req.header("origin", "https://discord.com")
         } else {
@@ -560,10 +573,10 @@ impl Http {
         for attempt in 0..5 {
             let waiting = Instant::now();
             ratelimit::acquire(&route).await;
+            let mut req = self.discord_request(method.clone(), &url).await;
             let (token, live) = self.authorization()?;
             let mut trace = Sent::start(&method, path, held + waiting.elapsed());
             held = Duration::ZERO;
-            let mut req = self.discord_request(method.clone(), &url);
             if let Some(token) = &token {
                 req = req.header("Authorization", token);
             }
@@ -664,8 +677,8 @@ impl Http {
             }
             let (name, bytes, mime) = &file;
             form = form.part("file", Part::bytes(bytes.clone()).file_name(name.clone()).mime_str(mime)?);
+            let mut req = self.discord_request(Method::POST, &url).await.multipart(form).timeout(Duration::from_secs(120));
             let (token, live) = self.authorization()?;
-            let mut req = self.discord_request(Method::POST, &url).multipart(form).timeout(Duration::from_secs(120));
             if let Some(token) = &token {
                 req = req.header("Authorization", token);
             }
@@ -694,8 +707,8 @@ impl Http {
     /// One request, no retries, answered whatever the status: (status, body).
     /// For account changes, where a 401 can be "verify it's you first".
     pub async fn request_raw(&self, method: Method, path: &str, body: Option<Value>, extra: &[(&str, String)]) -> Result<(u16, Value)> {
+        let mut req = self.discord_request(method.clone(), &format!("{API_BASE}{path}")).await;
         let (token, live) = self.authorization()?;
-        let mut req = self.discord_request(method.clone(), &format!("{API_BASE}{path}"));
         if let Some(token) = &token {
             req = req.header("Authorization", token);
         }
