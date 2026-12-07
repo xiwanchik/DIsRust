@@ -5,6 +5,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# Keep the Cargo package name for existing workspace commands.
+[[bin]]
+name = "disrust"
+path = "src/main.rs"
+
 [dependencies]
 discord = { path = "../../crates/discord" }
 rencord = { path = "../../crates/rencord" }
