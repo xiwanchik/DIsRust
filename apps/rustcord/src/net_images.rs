@@ -118,6 +118,19 @@ struct DecodeJob {
 
 type Jobs = Arc<(Mutex<Vec<DecodeJob>>, std::sync::Condvar)>;
 
+// Limit queued compressed data separately from the downloaded-file cache.
+// In-flight decoder allocations are not covered by this budget.
+const DECODE_QUEUE_BYTES: usize = 96 * 1024 * 1024;
+const DECODE_QUEUE_JOBS: usize = 128;
+
+fn queue_has_room(queue: &[DecodeJob], incoming: usize, byte_limit: usize, job_limit: usize) -> bool {
+    if queue.len() >= job_limit || incoming > byte_limit {
+        return false;
+    }
+    let used = queue.iter().fold(0usize, |n, job| n.saturating_add(job.bytes.len()));
+    incoming <= byte_limit.saturating_sub(used)
+}
+
 type DecodedCache = Arc<Mutex<HashMap<String, Decoded>>>;
 
 // Cache and queue lock order is always cache -> queue. The worker releases
@@ -293,12 +306,21 @@ impl ImageLoader for FastImages {
                 let mut cache = self.cache.lock().expect("decoded");
                 // Another caller may have queued the same URI during try_load_bytes.
                 if !cache.contains_key(uri) {
+                    let (queue, ready) = &*self.jobs;
+                    let mut queue = queue.lock().expect("decode queue");
+                    let bytes = shared_bytes(bytes);
+                    if !queue_has_room(&queue, bytes.len(), DECODE_QUEUE_BYTES, DECODE_QUEUE_JOBS) {
+                        // Do not create a Pending entry for a job that was not
+                        // admitted. The visible image can retry next frame.
+                        // Worker completions usually wake the UI sooner.
+                        drop(queue);
+                        drop(cache);
+                        ctx.request_repaint_after(Duration::from_millis(250));
+                        return Ok(ImagePoll::Pending { size: None });
+                    }
                     let generation = NEXT_DECODE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     cache.insert(uri.to_string(), Decoded::Pending { generation, asked: Instant::now() });
-                    let (queue, ready) = &*self.jobs;
-                    queue.lock().expect("decode queue").push(DecodeJob {
-                        uri: uri.to_string(), generation, bytes: shared_bytes(bytes),
-                    });
+                    queue.push(DecodeJob { uri: uri.to_string(), generation, bytes });
                     ready.notify_one();
                 }
                 Ok(ImagePoll::Pending { size: None })
@@ -334,6 +356,44 @@ struct Texture {
     handle: egui::TextureHandle,
     used: Instant,
     frame: Option<usize>,
+}
+
+// A soft budget for cached image textures, not all GPU/driver allocations.
+// Recently drawn textures and video frames are protected from budget eviction.
+const TEXTURE_BUDGET: usize = 128 * 1024 * 1024;
+const TEXTURE_PROTECT: Duration = Duration::from_secs(5);
+
+fn estimated_texture_bytes(size: [usize; 2], base_bytes: usize, mipmaps: bool) -> usize {
+    if !mipmaps || size.contains(&0) {
+        return base_bytes;
+    }
+    let [mut w, mut h] = size;
+    let mut total = base_bytes;
+    // Color textures use four bytes per texel. Count each reduced level,
+    // including thin/non-square textures rather than assuming a 4/3 ratio.
+    while w > 1 || h > 1 {
+        w = (w / 2).max(1);
+        h = (h / 2).max(1);
+        total = total.saturating_add(w.saturating_mul(h).saturating_mul(4));
+    }
+    total
+}
+
+fn texture_budget_evictions<K>(mut total: usize, budget: usize, mut idle: Vec<(Instant, K, usize)>) -> Vec<K> {
+    if total <= budget {
+        return Vec::new();
+    }
+    let target = budget / 4 * 3;
+    idle.sort_unstable_by_key(|(used, _, _)| *used);
+    let mut evict = Vec::new();
+    for (_, key, bytes) in idle {
+        if total <= target {
+            break;
+        }
+        total = total.saturating_sub(bytes);
+        evict.push(key);
+    }
+    evict
 }
 
 /// Textures for every image, freed when not drawn for [`TEXTURE_TTL`].
@@ -400,7 +460,27 @@ impl LruTextures {
                 }
                 keep
             });
-            cache.iter().filter_map(|((u, _), tex)| if tex.frame.is_some() { Some(u.clone()) } else { gif_base(u).map(String::from) }).collect()
+            // The TTL alone can keep hundreds of unused textures resident
+            // during fast scrolling. Trim only idle static textures above
+            // the soft budget, never the active images of the current view.
+            let cost = |options: &egui::TextureOptions, tex: &Texture| {
+                estimated_texture_bytes(tex.handle.size(), tex.handle.byte_size(), options.mipmap_mode.is_some())
+            };
+            let total = cache.iter().fold(0usize, |n, ((_, options), tex)| n.saturating_add(cost(options, tex)));
+            if total > TEXTURE_BUDGET {
+                let idle = cache.iter().filter_map(|((uri, options), tex)| {
+                    (tex.frame.is_none() && gif_base(uri).is_none() && tex.used.elapsed() >= TEXTURE_PROTECT)
+                        .then(|| (tex.used, (uri.clone(), *options), cost(options, tex)))
+                }).collect();
+                for key in texture_budget_evictions(total, TEXTURE_BUDGET, idle) {
+                    cache.remove(&key);
+                }
+            }
+            if gone_clips.is_empty() {
+                HashSet::new()
+            } else {
+                cache.iter().filter_map(|((u, _), tex)| if tex.frame.is_some() { Some(u.clone()) } else { gif_base(u).map(String::from) }).collect()
+            }
         };
         for b in gone_clips.difference(&still_used) {
             Self::forget_decoded(ctx, b);
@@ -1032,5 +1112,53 @@ mod decode_cancellation_tests {
         let mut cache = HashMap::new();
         assert!(!finish_decode(&mut cache, &job("gone", 1), Decoded::Failed("old".into())));
         assert!(cache.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod media_memory_budget_tests {
+    use super::*;
+
+    fn job(n: usize) -> DecodeJob {
+        DecodeJob { uri: "image".into(), generation: 1, bytes: Arc::from(vec![0u8; n]) }
+    }
+
+    #[test]
+    fn queue_enforces_byte_and_count_limits() {
+        let q = vec![job(30), job(20)];
+        assert!(queue_has_room(&q, 14, 64, 3));
+        assert!(!queue_has_room(&q, 15, 64, 3));
+        assert!(!queue_has_room(&q, 1, 64, 2));
+        assert!(!queue_has_room(&[], usize::MAX, 64, 3));
+    }
+
+    #[test]
+    fn removing_job_restores_admission_capacity() {
+        let mut q = vec![job(48), job(16)];
+        assert!(!queue_has_room(&q, 1, 64, 2));
+        q.remove(0);
+        assert!(queue_has_room(&q, 48, 64, 2));
+    }
+
+    #[test]
+    fn mipmap_estimate_counts_rectangular_levels() {
+        assert_eq!(estimated_texture_bytes([4, 4], 64, false), 64);
+        assert_eq!(estimated_texture_bytes([4, 4], 64, true), 84);
+        assert_eq!(estimated_texture_bytes([8, 1], 32, true), 60);
+        assert_eq!(estimated_texture_bytes([1, 1], 4, true), 4);
+        assert_eq!(estimated_texture_bytes([0, 4], 0, true), 0);
+    }
+
+    #[test]
+    fn texture_budget_evicts_oldest_eligible_first() {
+        let now = Instant::now();
+        let idle = vec![
+            (now - Duration::from_secs(6), "recent", 30),
+            (now - Duration::from_secs(20), "old", 50),
+        ];
+        assert!(texture_budget_evictions(100, 100, idle.clone()).is_empty());
+        assert_eq!(texture_budget_evictions(120, 100, idle.clone()), vec!["old"]);
+        // Protected memory may exceed the budget; don't invent victims.
+        assert_eq!(texture_budget_evictions(300, 100, idle), vec!["old", "recent"]);
     }
 }

@@ -1,0 +1,7 @@
+# Media memory budget
+
+Base 51cb02d8e8344a926e7cf9ab4528c0f831d2c734. Bound the decode waiting queue by 96 MiB of compressed bytes and 128 jobs. Defer admission without creating a pending marker; retry visible images on a worker wakeup or a 250 ms timer. Existing priority, cancellation, per-file download limit and two workers retained. This is a conservative queue budget, not a process RAM ceiling: shared refs can overlap the download cache; active decoders and decoded pixels are separate. No image is rejected solely for temporary queue saturation. Smallest-first priority remains and extreme sustained arrivals can delay large files.
+
+Introduce a 128 MiB soft image texture budget at the existing five-second sweep. Estimate base bytes plus mip levels; evict oldest idle static textures toward 96 MiB only if over budget. Protect textures drawn within five seconds and video/animation frame textures from budget eviction. Existing TTL, pause compensation, mipmaps and image resolution unchanged. May exceed the budget when only protected textures remain; excludes fonts, driver overhead, external video surfaces and other GPU resources. Avoid allocating the live clip set when no animation was removed. Actual driver VRAM savings and performance need hardware measurement.
+
+Four focused regression tests. No dependency changes, no verified acceleration claimed. CI pending.
