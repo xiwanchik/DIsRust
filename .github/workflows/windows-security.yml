@@ -78,7 +78,7 @@ jobs:
             echo "::group::Dependency chains for $target"
             cargo tree --locked --target "$target" -i crypto-bigint@0.5.5
             cargo tree --locked --target "$target" -i curve25519-dalek@4.1.3
-            cargo tree --locked --target "$target" -i quick-xml@0.30.0
+            cargo tree --locked --target "$target" -i quick-xml
             echo "::endgroup::"
           done
       - name: Scan locked dependency graph

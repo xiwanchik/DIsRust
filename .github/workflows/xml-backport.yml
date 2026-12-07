@@ -1,0 +1,32 @@
+name: XML backport qualification
+on:
+  pull_request:
+    branches: [security/hardening]
+    paths:
+      - 'crates/vendor/zbus_xml/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - '.github/workflows/xml-backport.yml'
+permissions:
+  contents: read
+jobs:
+  xml:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: cargo test --locked -p zbus_xml
+      - name: Verify XML dependency
+        shell: bash
+        run: |
+          cargo tree --locked -p zbus_xml
+          test "$(grep -c '^name = "quick-xml"$' Cargo.lock)" -eq 1
+          grep -A1 '^name = "quick-xml"$' Cargo.lock | grep -Fx 'version = "0.41.0"'
+      - name: Install audit tool
+        if: always()
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Full dependency audit (must expose remaining blockers)
+        if: always()
+        run: cargo audit --file Cargo.lock
