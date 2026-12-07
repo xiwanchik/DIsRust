@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, security/hardening, security/isolate-installation, security/integration, candidate/qualification]
   push:
-    branches: [main, candidate/qualification]
+    branches: [main, candidate/qualification, fix/video-instance]
   workflow_dispatch:
 
 permissions:

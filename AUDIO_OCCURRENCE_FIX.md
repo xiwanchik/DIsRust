@@ -1,0 +1,5 @@
+# Audio occurrence and cache isolation
+
+Follow-up to the duplicate video report. Audio attachment card previously used URL alone for widget IDs, loading state, playback and seek. Introduce AudioKey with message, optional forwarded snapshot index and attachment ID. Keep bytes shared by URL and one attachment sink. Retarget an already-pending same-URL download to the latest selected occurrence without starting a duplicate request; unrelated completion/failure cannot clear the current waiting selection. Global volume/mute preference unchanged, as are call cues, ring and soundboard paths. Three regression tests exercise selection/loading without audio hardware; actual audio output and UI require manual retest. Separate cue disk cache now uses DIsRust ProjectDirs instead of RustCord. No migration of old cache.
+
+CI: PR #12 had no visible new runs at time of review; explicitly enable push qualification builds for fix/video-instance. No new dependencies. Remaining caveats: generic FetchBytes events are URL-based (not per-request IDs), and same URL shared by soundboard/cue dispatch can still require separate routing; no claim that all media-session races are fixed.

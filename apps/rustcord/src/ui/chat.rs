@@ -8,6 +8,7 @@ use crate::features::PickerTarget;
 use crate::markdown::{self, Block, Inline, LineKind};
 use crate::store::Store;
 use crate::video_player::VideoKey;
+use crate::audio::AudioKey;
 use crate::style::{bold, icon, icon_font};
 use discord::model::{channel_kind, Attachment, Channel, DeletedStyle, Id, Message, Reaction, ReactionEmoji, User};
 use std::collections::HashMap;
@@ -44,8 +45,8 @@ pub enum UiAction {
     OpenTag { guild: Id, pos: Pos2 },
     /// A sticker in a message was clicked: its popout (pack or server).
     OpenSticker { sticker: discord::model::StickerItem, channel: Id, message: Id, anchor: Rect },
-    AudioToggle(String),
-    AudioSeek(String, f32),
+    AudioToggle(AudioKey, String),
+    AudioSeek(AudioKey, String, f32),
     AudioMute,
     /// Play / pause one video occurrence (starting it if needed).
     VideoToggle(VideoKey, String),
@@ -1277,8 +1278,8 @@ impl RustCord {
             UiAction::Reply { channel, msg } => self.start_reply(channel, msg),
             UiAction::StartEdit { channel, msg } => self.start_edit(channel, msg),
             UiAction::Forward { channel, msg } => self.start_forward(channel, msg),
-            UiAction::AudioToggle(url) => self.audio_toggle(&url),
-            UiAction::AudioSeek(url, f) => self.audio.seek(&url, f),
+            UiAction::AudioToggle(key, url) => self.audio_toggle(key, &url),
+            UiAction::AudioSeek(key, url, f) => self.audio.seek(key, &url, f),
             UiAction::AudioMute => self.audio.toggle_mute(),
             UiAction::VideoToggle(key, url) => match self.video_player.as_mut().filter(|p| p.matches(key, &url)) {
                 Some(p) => p.toggle(),
@@ -2170,9 +2171,9 @@ impl RustCord {
     }
 
     /// Discord's audio attachment card: file row + play/seek/time/mute bar.
-    fn audio_card(&self, ui: &mut Ui, a: &Attachment, actions: &mut Vec<UiAction>) {
+    fn audio_card(&self, ui: &mut Ui, key: AudioKey, a: &Attachment, actions: &mut Vec<UiAction>) {
         let t = &self.theme;
-        let st = self.audio.state(&a.url);
+        let st = self.audio.state(key, &a.url);
         // Discord's audio card: 432 px wide, 16 px padding, a 24 × 40 icon
         // beside the name and size, then a 32 px control bar (black 40 %).
         Frame::none()
@@ -2198,7 +2199,7 @@ impl RustCord {
 
                 // Play / pause.
                 let play = Rect::from_center_size(pos2(bar.left() + 20.0, bar.center().y), vec2(28.0, 28.0));
-                let pr = ui.interact(play, egui::Id::new(("audio_play", &a.url)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let pr = ui.interact(play, ui.id().with(("audio_play", key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 if st.loading {
                     egui::Spinner::new().size(16.0).paint_at(ui, Rect::from_center_size(play.center(), vec2(16.0, 16.0)));
                 } else {
@@ -2207,7 +2208,7 @@ impl RustCord {
                     ui.painter().text(play.center(), Align2::CENTER_CENTER, g, icon_font(16.0), c);
                 }
                 if pr.on_hover_text(if st.playing { "Pause" } else { "Play" }).clicked() {
-                    actions.push(UiAction::AudioToggle(a.url.clone()));
+                    actions.push(UiAction::AudioToggle(key, a.url.clone()));
                 }
 
                 // Time.
@@ -2219,7 +2220,7 @@ impl RustCord {
 
                 // Mute.
                 let vol = Rect::from_center_size(pos2(bar.right() - 20.0, bar.center().y), vec2(28.0, 28.0));
-                let vr = ui.interact(vol, egui::Id::new(("audio_vol", &a.url)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+                let vr = ui.interact(vol, ui.id().with(("audio_vol", key)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
                 let g = if self.audio.muted { icon::MUTE } else { icon::SPEAK };
                 ui.painter().text(vol.center(), Align2::CENTER_CENTER, g, icon_font(16.0), if vr.hovered() { t.header_primary } else { t.interactive_normal });
                 if vr.on_hover_text(if self.audio.muted { "Unmute" } else { "Mute" }).clicked() {
@@ -2232,7 +2233,7 @@ impl RustCord {
                     pos2(vol.left() - 10.0, bar.center().y + 3.0),
                 );
                 if rail.width() > 20.0 {
-                    let sr = ui.interact(rail.expand2(vec2(0.0, 8.0)), egui::Id::new(("audio_seek", &a.url)), Sense::click_and_drag());
+                    let sr = ui.interact(rail.expand2(vec2(0.0, 8.0)), ui.id().with(("audio_seek", key)), Sense::click_and_drag());
                     let at = |x: f32| ((x - rail.left()) / rail.width()).clamp(0.0, 1.0);
                     let frac = match st.duration {
                         Some(d) if d.as_secs_f32() > 0.0 => (st.position.as_secs_f32() / d.as_secs_f32()).clamp(0.0, 1.0),
@@ -2250,7 +2251,7 @@ impl RustCord {
                     }
                     if sr.clicked() || sr.drag_stopped() {
                         if let Some(p) = sr.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())) {
-                            actions.push(UiAction::AudioSeek(a.url.clone(), at(p.x)));
+                            actions.push(UiAction::AudioSeek(key, a.url.clone(), at(p.x)));
                         }
                     }
                     sr.on_hover_cursor(CursorIcon::PointingHand);
@@ -2287,7 +2288,7 @@ impl RustCord {
                 let poster = format!("{proxy}{}format=webp&width={}&height={}", if proxy.contains('?') { '&' } else { '?' }, w as u32, h as u32);
                 self.video_box(ui, VideoKey::Attachment { message, snapshot, attachment: a.id }, &a.url, Some(&poster), vec2(w.max(150.0), h.max(80.0)), 8.0, actions);
             } else if crate::audio::is_audio(&a.filename, a.content_type.as_deref()) {
-                self.audio_card(ui, a, actions);
+                self.audio_card(ui, AudioKey { message, snapshot, attachment: a.id }, a, actions);
             } else if a.is_image() {
                 let (w, h) = fit(a.width.unwrap_or(550) as f32, a.height.unwrap_or(350) as f32, max_w, 350.0);
                 let base = if a.proxy_url.is_empty() { &a.url } else { &a.proxy_url };

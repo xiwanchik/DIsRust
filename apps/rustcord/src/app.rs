@@ -1584,15 +1584,16 @@ impl RustCord {
             Event::Bytes { url, result } => match result {
                 Ok(bytes) => {
                     self.audio.remember(url.clone(), bytes.clone());
-                    if self.audio.waiting_for.as_deref() == Some(url.as_str()) {
-                        if let Err(e) = self.audio.start(&url, bytes) {
+                    if let Some(key) = self.audio.take_waiting_for(&url) {
+                        if let Err(e) = self.audio.start(key, &url, bytes) {
                             self.toast(e, true);
                         }
                     }
                 }
                 Err(e) => {
-                    self.audio.waiting_for = None;
-                    self.toast(format!("Couldn't download the file: {e}"), true);
+                    if self.audio.take_waiting_for(&url).is_some() {
+                        self.toast(format!("Couldn't download the file: {e}"), true);
+                    }
                 }
             },
             Event::Pins { channel, result } => {
