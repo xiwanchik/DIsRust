@@ -71,5 +71,16 @@ jobs:
           persist-credentials: false
       - name: Install audit tool
         run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Trace remaining dependency chains by target
+        shell: bash
+        run: |
+          for target in x86_64-pc-windows-msvc x86_64-unknown-linux-gnu aarch64-apple-darwin; do
+            echo "::group::Dependency chains for $target"
+            cargo tree --locked --target "$target" -i crypto-bigint@0.5.5
+            cargo tree --locked --target "$target" -i curve25519-dalek@4.1.3
+            cargo tree --locked --target "$target" -i quick-xml@0.30.0
+            echo "::endgroup::"
+          done
       - name: Scan locked dependency graph
+        if: always()
         run: cargo audit --file Cargo.lock
