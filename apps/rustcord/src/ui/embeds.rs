@@ -433,7 +433,7 @@ impl RustCord {
         // Discord never lets a player get smaller than 150 × 144.
         let size = vec2(w.max(150.0).min(ui.available_width()), h.max(144.0));
         if let Some(file) = v.proxy_url.as_deref().filter(|p| !p.is_empty()) {
-            self.video_box(ui, file, parts.poster.as_deref(), size, rounding, actions);
+            self.video_box(ui, crate::video_player::VideoKey::Embed { message: m.id, index: idx }, file, parts.poster.as_deref(), size, rounding, actions);
             return;
         }
         let provider = e.provider.as_ref().map(|p| p.name.as_str());
@@ -529,11 +529,11 @@ impl RustCord {
 
     /// Discord's video player box: poster and a round play button, then the
     /// playing picture with its controls (shown while hovered or paused).
-    pub(super) fn video_box(&self, ui: &mut Ui, url: &str, poster: Option<&str>, size: Vec2, rounding: f32, actions: &mut Vec<UiAction>) {
+    pub(super) fn video_box(&self, ui: &mut Ui, key: crate::video_player::VideoKey, url: &str, poster: Option<&str>, size: Vec2, rounding: f32, actions: &mut Vec<UiAction>) {
         let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
         let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
         ui.painter().rect_filled(rect, rounding, Color32::BLACK);
-        let player = self.video_player.as_ref().filter(|p| p.url == url);
+        let player = self.video_player.as_ref().filter(|p| p.matches(key, url));
         // Nothing but the black box to show yet?
         let mut bare = true;
         match player.and_then(|p| p.texture.as_ref()) {
@@ -551,14 +551,14 @@ impl RustCord {
                 }
             }
         }
-        self.video_overlay(ui, rect, &resp, url, rounding, bare, actions);
+        self.video_overlay(ui, rect, &resp, key, url, rounding, bare, actions);
     }
 
     /// The player's buttons over `rect` (shared by the chat and full screen),
     /// as Discord's: a round play button in the middle until it plays, and a
     /// 32 px bar of controls at the bottom. `bare`: no picture under them.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn video_overlay(&self, ui: &mut Ui, rect: Rect, resp: &Response, url: &str, rounding: f32, bare: bool, actions: &mut Vec<UiAction>) {
+    pub(super) fn video_overlay(&self, ui: &mut Ui, rect: Rect, resp: &Response, key: crate::video_player::VideoKey, url: &str, rounding: f32, bare: bool, actions: &mut Vec<UiAction>) {
         let painter = ui.painter_at(rect);
         let centre_button = |hovered: bool| {
             // Discord's is black at 60 %, which would vanish on a black box.
@@ -566,10 +566,10 @@ impl RustCord {
             painter.circle_filled(rect.center(), 24.0, fill);
             play_triangle(&painter, rect.center(), 24.0, Color32::WHITE);
         };
-        let Some(p) = self.video_player.as_ref().filter(|p| p.url == url) else {
+        let Some(p) = self.video_player.as_ref().filter(|p| p.matches(key, url)) else {
             centre_button(resp.hovered());
             if resp.clone().on_hover_cursor(CursorIcon::PointingHand).clicked() {
-                actions.push(UiAction::VideoToggle(url.to_string()));
+                actions.push(UiAction::VideoToggle(key, url.to_string()));
             }
             return;
         };
@@ -609,17 +609,17 @@ impl RustCord {
                 play_triangle(&painter, c, 24.0, Color32::WHITE);
             }
             if clicked {
-                actions.push(UiAction::VideoToggle(url.to_string()));
+                actions.push(UiAction::VideoToggle(key, url.to_string()));
             }
             let (c, clicked) = button(ui, bar.right() - 32.0, "full", if p.fullscreen { "Exit Full Screen" } else { "Full Screen" });
             fullscreen_brackets(&painter, c, 24.0, Color32::WHITE);
             if clicked {
-                actions.push(UiAction::VideoFullscreen);
+                actions.push(UiAction::VideoFullscreen(key));
             }
             let (c, clicked) = button(ui, bar.right() - 64.0, "mute", if p.muted { "Unmute" } else { "Mute" });
             painter.text(c, Align2::CENTER_CENTER, if p.muted { icon::MUTE } else { icon::SPEAK }, icon_font(18.0), Color32::WHITE);
             if clicked {
-                actions.push(UiAction::VideoMute);
+                actions.push(UiAction::VideoMute(key));
             }
             // "0:01 / 0:36" after an 8 px gap: 4 px around the text, 2 px
             // around the slash. Left out where the box is too narrow for it.
@@ -658,7 +658,7 @@ impl RustCord {
                 }
                 if sr.clicked() || sr.drag_stopped() {
                     if let Some(pos) = sr.interact_pointer_pos().or_else(|| ui.input(|i| i.pointer.latest_pos())) {
-                        actions.push(UiAction::VideoSeek(url.to_string(), at(pos.x)));
+                        actions.push(UiAction::VideoSeek(key, url.to_string(), at(pos.x)));
                     }
                 }
                 sr.on_hover_cursor(CursorIcon::PointingHand);
@@ -666,14 +666,14 @@ impl RustCord {
         }
         // A click on the picture itself plays / pauses.
         if resp.clicked() && resp.interact_pointer_pos().is_some_and(|pos| !bar.contains(pos)) {
-            actions.push(UiAction::VideoToggle(url.to_string()));
+            actions.push(UiAction::VideoToggle(key, url.to_string()));
         }
     }
 
     /// The playing video filling the window (the player's full-screen
     /// button; Esc leaves).
     pub fn video_fullscreen_ui(&mut self, ctx: &egui::Context) {
-        let Some(url) = self.video_player.as_ref().filter(|p| p.fullscreen).map(|p| p.url.clone()) else { return };
+        let Some((key, url)) = self.video_player.as_ref().filter(|p| p.fullscreen).map(|p| (p.key, p.url.clone())) else { return };
         if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
             if let Some(p) = &mut self.video_player {
                 p.fullscreen = false;
@@ -691,7 +691,7 @@ impl RustCord {
                 let scale = (rect.width() / ts.x).min(rect.height() / ts.y);
                 egui::Image::from_texture(tex).paint_at(ui, Rect::from_center_size(rect.center(), ts * scale));
             }
-            self.video_overlay(ui, rect, &resp, &url, 0.0, tex.is_none(), &mut actions);
+            self.video_overlay(ui, rect, &resp, key, &url, 0.0, tex.is_none(), &mut actions);
         });
         for a in actions {
             self.apply_action(a);
