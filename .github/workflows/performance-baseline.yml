@@ -40,9 +40,15 @@ jobs:
           sudo useradd --system --create-home --shell /bin/bash disrustbench
           sudo install -d -o disrustbench -g disrustbench /home/disrustbench/work
           # Copy only compiler, downloaded dependency cache and exact checked-out sources.
-          sudo cp -a "$HOME/.rustup" /home/disrustbench/.rustup
-          sudo install -d /home/disrustbench/.cargo
-          sudo cp -a "$HOME/.cargo/bin" "$HOME/.cargo/registry" /home/disrustbench/.cargo/
+          # Resolve the real installed compiler while online, not a rustup proxy.
+          toolchain_bin=$(dirname "$(rustup which --toolchain 1.100.1 rustc)")
+          toolchain=$(dirname "$(readlink -f "$toolchain_bin")")
+          test -x "$toolchain/bin/cargo"
+          test -x "$toolchain/bin/rustc"
+          test -x "$toolchain/bin/rustdoc"
+          sudo install -d /home/disrustbench/toolchain /home/disrustbench/.cargo
+          sudo cp -aL "$toolchain/." /home/disrustbench/toolchain/
+          sudo cp -a "$HOME/.cargo/registry" /home/disrustbench/.cargo/
           if [ -d "$HOME/.cargo/git" ]; then sudo cp -a "$HOME/.cargo/git" /home/disrustbench/.cargo/; fi
           git archive HEAD | sudo tar -x -C /home/disrustbench/work
           sudo mkdir /home/disrustbench/work/upstream-source
@@ -51,12 +57,15 @@ jobs:
       - name: Compile exact source offline
         shell: bash
         run: |
-          sudo unshare --net -- runuser -u disrustbench -- env -i HOME=/home/disrustbench CARGO_HOME=/home/disrustbench/.cargo RUSTUP_HOME=/home/disrustbench/.rustup PATH=/home/disrustbench/.cargo/bin:/usr/bin:/bin LANG=C.UTF-8 bash -c '
+          sudo unshare --net -- runuser -u disrustbench -- env -i HOME=/home/disrustbench CARGO_HOME=/home/disrustbench/.cargo RUSTC=/home/disrustbench/toolchain/bin/rustc RUSTDOC=/home/disrustbench/toolchain/bin/rustdoc PATH=/home/disrustbench/toolchain/bin:/usr/bin:/bin LANG=C.UTF-8 CARGO_NET_OFFLINE=true bash -c '
             set -eu
+            rustc --version --verbose
+            rustc --version --verbose | grep -Fx "release: 1.100.1"
+            cargo --version
             cd "$HOME/work"
-            cargo +1.100.1 build --offline --locked --release -p rustcord
+            cargo build --offline --locked --release -p rustcord
             cd upstream-source
-            cargo +1.100.1 build --offline --locked --release -p rustcord
+            cargo build --offline --locked --release -p rustcord
           '
       - name: Compare offline demos
         shell: bash
@@ -70,10 +79,18 @@ jobs:
         if: always()
         run: |
           mkdir -p perf-evidence
-          if sudo test -d /home/disrustbench/work/perf-evidence; then
-            sudo cp -a /home/disrustbench/work/perf-evidence/. perf-evidence/
-            sudo chown -R "$USER":"$(id -gn)" perf-evidence
-          fi
+          # Transfer only the expected bounded text files as the unprivileged user.
+          for name in comparison.json upstream-1.log upstream-2.log upstream-3.log candidate-1.log candidate-2.log candidate-3.log; do
+            src="/home/disrustbench/work/perf-evidence/$name"
+            if sudo -u disrustbench test -f "$src" && ! sudo -u disrustbench test -L "$src"; then
+              sudo -u disrustbench head -c 4194305 -- "$src" > "perf-evidence/$name"
+              if [ "$(wc -c < "perf-evidence/$name")" -gt 4194304 ]; then
+                rm -- "perf-evidence/$name"
+                echo "::error::Oversized evidence: $name"
+                exit 1
+              fi
+            fi
+          done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
