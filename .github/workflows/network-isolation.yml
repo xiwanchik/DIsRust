@@ -1,0 +1,26 @@
+name: Offline process isolation policy
+on:
+  push:
+    branches: [feature/discord-network-recovery]
+    paths: ['security/network-isolation/**', '.github/workflows/network-isolation.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  policy:
+    strategy:
+      matrix:
+        os: [windows-2022, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - run: rustc +1.100.1 --edition=2021 --test security/network-isolation/flow_gate.rs -o flow-gate-tests.exe
+      - run: ./flow-gate-tests.exe
+      - name: Native TCP ownership on Windows (loopback only)
+        if: runner.os == 'Windows'
+        run: |
+          rustc +1.100.1 --edition=2021 -O security/network-isolation/windows_tcp_observer.rs -o tcp-observer.exe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          ./tcp-observer.exe

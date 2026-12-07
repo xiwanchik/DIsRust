@@ -20,6 +20,8 @@ pub struct LoginView {
     notes: Receiver<String>,
     /// Links on the page that lead away from Discord: for the browser.
     links: Receiver<String>,
+    #[cfg(windows)]
+    document_arrived: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 fn https_host(value: &str) -> Option<String> {
@@ -68,6 +70,10 @@ impl LoginView {
         let capability: String = (0..32).map(|_| format!("{:02x}", rand::random::<u8>())).collect::<String>() + ":";
         let (diag_prefix, note_prefix, env_prefix) = (format!("diag:{capability}"), format!("note:{capability}"), format!("env:{capability}"));
         let script = include_str!("login-handoff.js").replace("__RUSTCORD_LOGIN_CAPABILITY__", &capability);
+        #[cfg(windows)]
+        let document_arrived = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        #[cfg(windows)]
+        let document_signal = document_arrived.clone();
         let nav_link = send_link.clone();
         let (nav_ctx, popup_ctx, ipc_ctx) = (ctx.clone(), ctx.clone(), ctx.clone());
         let view = WebViewBuilder::new()
@@ -108,6 +114,11 @@ impl LoginView {
                 }
                 let body = request.body();
                 if let Some(message) = body.strip_prefix(&diag_prefix) {
+                    #[cfg(windows)]
+                    if message.starts_with("page loaded:") {
+                        document_signal.store(true, std::sync::atomic::Ordering::Relaxed);
+                        ipc_ctx.request_repaint();
+                    }
                     log::info!("login page: {message}");
                 } else if let Some(env) = body.strip_prefix(&env_prefix) {
                     // (Taken here, before the token that follows it is.)
@@ -124,7 +135,7 @@ impl LoginView {
             .with_bounds(bounds(rect, pixels_per_point))
             .build_as_child(parent)
             .map_err(|e| format!("Couldn't open Discord's login page: {e}"))?;
-        Ok(Self { view, tokens, notes, links })
+        Ok(Self { view, tokens, notes, links, #[cfg(windows)] document_arrived })
     }
 
     /// Hide the page and empty it, so Discord's app doesn't go on loading
@@ -132,6 +143,11 @@ impl LoginView {
     pub fn retire(&self) {
         let _ = self.view.set_visible(false);
         let _ = self.view.load_url("about:blank");
+    }
+
+    #[cfg(windows)]
+    pub fn document_arrived(&self) -> bool {
+        self.document_arrived.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     pub fn token(&self) -> Option<String> {

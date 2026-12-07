@@ -4,11 +4,13 @@
 pub mod commerce;
 pub mod fingerprint;
 pub mod gateway;
+mod gateway_transport;
 pub mod guard;
 pub mod http;
 pub mod model;
 pub mod ratelimit;
 pub mod reqlog;
+mod rest_transport;
 pub mod settings_proto;
 pub mod shape;
 pub mod spotify;

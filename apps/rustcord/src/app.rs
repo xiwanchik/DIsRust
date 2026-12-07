@@ -39,6 +39,8 @@ pub struct LoginState {
     pub open_error: Option<String>,
     /// Where the login page goes: under the title bar and the notice bar.
     pub webview_rect: Option<egui::Rect>,
+    #[cfg(windows)]
+    pub recovery_note: Option<String>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -148,6 +150,8 @@ pub struct RustCord {
     pub demo: bool,
     pub screen: Screen,
     pub conn: ConnState,
+    #[cfg(windows)]
+    pub recovery_since: Option<Instant>,
     pub login: LoginState,
 
     pub store: Store,
@@ -640,6 +644,8 @@ impl RustCord {
             demo,
             screen: Screen::Login,
             conn: ConnState::Offline,
+            #[cfg(windows)]
+            recovery_since: None,
             login: LoginState::default(),
             store: Store::default(),
             theme: Theme::default(),
@@ -1421,6 +1427,8 @@ impl RustCord {
     }
 
     fn reset_session(&mut self) {
+        #[cfg(windows)]
+        { self.recovery_since = None; self.login.recovery_note = None; }
         self.store = Store::default();
         self.registry.clear();
         self.registry_asked.clear();
@@ -1458,16 +1466,24 @@ impl RustCord {
         match event {
             Event::Gateway(g) => match g {
                 GatewayEvent::Connecting => {
+                    #[cfg(windows)]
+                    if self.conn != ConnState::Online {
+                        self.recovery_since.get_or_insert_with(Instant::now);
+                    }
                     if self.conn != ConnState::Online {
                         self.conn = ConnState::Connecting;
                     }
                 }
                 GatewayEvent::Connected => {
                     log::info!("gateway: connected");
+                    #[cfg(windows)]
+                    { self.recovery_since = None; self.login.recovery_note = None; }
                     self.conn = ConnState::Online
                 }
                 GatewayEvent::Disconnected { reason } => {
                     log::warn!("gateway: disconnected: {reason}");
+                    #[cfg(windows)]
+                    { self.recovery_since.get_or_insert_with(Instant::now); }
                     self.conn = ConnState::Reconnecting(reason)
                 }
                 // Discord replaced this login's token (READY brought the new
@@ -4290,6 +4306,8 @@ impl eframe::App for RustCord {
         }
         self.autoscroll.before_ui(ctx);
         self.title_bar(ctx);
+        #[cfg(windows)]
+        self.network_recovery_ui(ctx);
         match self.screen {
             Screen::Login => self.login_ui(ctx),
             Screen::Main => self.main_ui(ctx),
