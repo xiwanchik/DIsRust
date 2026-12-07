@@ -128,7 +128,13 @@ try {
     # Demo backend uses synthetic data and does not load saved credentials.
     # This is a startup smoke test, not a proof of network isolation.
     $env:RUSTCORD_KEEP_OTHERS = '1'
-    $demo = Start-Process -FilePath (Join-Path $install 'disrust.exe') -ArgumentList '--demo' -WorkingDirectory $install -PassThru
+    $report.demo = 'RUNNING'
+    try {
+    $demo = Start-Process -FilePath (Join-Path $install 'disrust.exe') -ArgumentList '--demo' -WorkingDirectory $install -PassThru `
+        -RedirectStandardOutput (Join-Path $root 'demo-stdout.txt') -RedirectStandardError (Join-Path $root 'demo-stderr.txt')
+    $report.demo_session = $demo.SessionId
+    $report.runner_session = [Diagnostics.Process]::GetCurrentProcess().SessionId
+    $report.user_interactive = [Environment]::UserInteractive
     for ($i=0; $i -lt 20; $i++) {
         Start-Sleep -Seconds 1
         $demo.Refresh()
@@ -149,10 +155,35 @@ try {
     $demo.Refresh()
     Assert-True ($demo.MainWindowHandle -ne 0) 'No demo window visible to runner'
     $report.demo = 'PASS'
-    # Stop only the specific test PID, never another app by image name.
-    Stop-Process -Id $demo.Id -Force
-    $demo.WaitForExit()
-    $demo = $null
+    } catch {
+        $report.demo = 'FAIL'
+        $report.demo_error = $_.Exception.Message
+        if ($demo -and $demo.HasExited) { $report.demo_exit_code = $demo.ExitCode }
+    } finally {
+        # Capture diagnostics before delete-data uninstall, also on startup failure.
+        if ($demo -and -not $demo.HasExited) {
+            Stop-Process -Id $demo.Id -Force -ErrorAction SilentlyContinue
+            $demo.WaitForExit()
+        }
+        $demo = $null
+        foreach ($name in @('demo-stdout.txt','demo-stderr.txt')) {
+            $source = Join-Path $root $name
+            if (Test-Path -LiteralPath $source) {
+                Get-Content -LiteralPath $source -Tail 200 | Set-Content -Encoding utf8 (Join-Path $evidence $name)
+            }
+        }
+        $index = 0
+        foreach ($d in $ourDirs) {
+            foreach ($rel in @('config\rustcord-test.log','rustcord-test.log','config\rustcord.log','rustcord.log')) {
+                $source = Join-Path $d $rel
+                if (Test-Path -LiteralPath $source -PathType Leaf) {
+                    $index++
+                    Get-Content -LiteralPath $source -Tail 200 | Set-Content -Encoding utf8 (Join-Path $evidence "demo-app-$index.log")
+                }
+            }
+        }
+    }
+    # Uninstall tests are independent of whether the synthetic GUI starts.
     foreach ($d in $ourDirs) {
         New-Item -ItemType Directory -Force -Path $d | Out-Null
         Set-Content -NoNewline -LiteralPath (Join-Path $d 'sentinel') -Value $fixture
@@ -178,6 +209,9 @@ try {
     foreach ($p in @($created) + @($ourDirs) + @($ourReg,$ourUninstall,$root)) {
         if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force -ErrorAction SilentlyContinue }
     }
+}
+if ($report.demo -ne 'PASS') {
+    throw "Runtime GUI qualification failed: $($report.demo_error). See captured logs; uninstall results are recorded separately."
 }
 if ($report.defender -ne 'SCAN_RETURNED_NO_MATCHING_DETECTIONS') {
     throw "Runtime tests completed but antivirus qualification is incomplete: $($report.defender)"

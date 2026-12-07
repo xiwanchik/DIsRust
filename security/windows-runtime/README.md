@@ -5,3 +5,7 @@ Source parent: e10007ebb3d3ba2c7f86b0fcd90522b61aef6187. No production Rust code
 This isolated branch avoids invalidating current CI for the integration candidate. The workflow publishes only runtime evidence, not release binaries. Review actual results before incorporating it into the final qualification.
 
 Run 47889237005 successfully compiled and packed the installer (18.2 MB) but stopped before install: the synthetic HKCU Uninstall parent was missing. Create the fixture with the native registry API, which creates missing parent keys, and dispose the returned key. No runtime or Defender result was obtained from that run. No production changes.
+
+## Run 47892720885
+
+Downloaded artifact 16093462184 and independently verified ZIP SHA-256 f19862c8213be291a17ba21b72433ecd6dc3a00083573a253ed3af4d7d25f55e. Install, upstream preservation and installed payload hash checks PASS. Defender signature 1.463.653.0; scans returned no matching detections for the candidate paths. All three executable files NotSigned. Demo exited 1 before first sample, so no successful GUI or uninstall qualification. Capture bounded stdout/stderr and the synthetic demo app's known log paths, record session metadata, continue independent uninstall tests after demo failure and retain failing job status. Same application source as prior runtime run for reproducibility. No claim of fixed GUI startup until logs identify the cause.
