@@ -40,6 +40,41 @@ enum Entry {
     Failed(String, Instant),
 }
 
+/// Apply the same budget to network and disk cache fills. Keep the just-loaded
+/// file available for its first consumer, including a legal file larger than
+/// the ordinary cache budget. Such a file may temporarily occupy the cache
+/// alone (at most MAX_DOWNLOAD); it is still subject to the normal TTL/LRU.
+fn finish_image_load(cache: &mut HashMap<String, Entry>, url: String, entry: Entry, budget: usize) {
+    if !matches!(cache.get(&url), Some(Entry::Pending)) {
+        return;
+    }
+    let size = |e: &Entry| if let Entry::Ready(bytes, _, _) = e { bytes.len() } else { 0 };
+    let protected = size(&entry);
+    cache.insert(url.clone(), entry);
+    let mut total: usize = cache.values().map(size).sum();
+    if total <= budget {
+        return;
+    }
+    let target = (budget * 3 / 4).max(protected);
+    let mut by_age: Vec<_> = cache.iter().filter_map(|(key, entry)| {
+        if key == &url {
+            return None;
+        }
+        match entry {
+            Entry::Ready(bytes, _, used) => Some((*used, key.clone(), bytes.len())),
+            _ => None,
+        }
+    }).collect();
+    by_age.sort_unstable_by_key(|(used, _, _)| *used);
+    for (_, key, n) in by_age {
+        if total <= target {
+            break;
+        }
+        cache.remove(&key);
+        total -= n;
+    }
+}
+
 /// RustCord's own URI tweaks live in the fragment (`#.gif`, `#still`): the server
 /// never sees it, so cache and fetch by the URL without it.
 fn without_fragment(uri: &str) -> &str {
@@ -712,9 +747,7 @@ impl BytesLoader for NetImages {
                 let read = tokio::task::spawn_blocking(move || read_file(&f)).await.ok().flatten();
                 if let Some(bytes) = read.filter(|b| !b.is_empty()) {
                     if let Ok(mut c) = cache.lock() {
-                        if matches!(c.get(&url), Some(Entry::Pending)) {
-                            c.insert(url, Entry::Ready(bytes, None, Instant::now()));
-                        }
+                        finish_image_load(&mut c, url, Entry::Ready(bytes, None, Instant::now()), BYTES_BUDGET);
                     }
                     ctx.request_repaint();
                     return;
@@ -777,27 +810,7 @@ impl BytesLoader for NetImages {
                 }
             };
             if let Ok(mut c) = cache.lock() {
-                // Only store if nobody called forget() in the meantime.
-                if matches!(c.get(&url), Some(Entry::Pending)) {
-                    c.insert(url, entry);
-                }
-                // Keep within budget: drop the least recently used files.
-                let size = |e: &Entry| if let Entry::Ready(b, _, _) = e { b.len() } else { 0 };
-                let mut total: usize = c.values().map(size).sum();
-                if total > BYTES_BUDGET {
-                    let mut by_age: Vec<(Instant, String, usize)> = c
-                        .iter()
-                        .filter_map(|(k, e)| if let Entry::Ready(b, _, t) = e { Some((*t, k.clone(), b.len())) } else { None })
-                        .collect();
-                    by_age.sort_by_key(|(t, _, _)| *t);
-                    for (_, k, n) in by_age {
-                        if total <= BYTES_BUDGET * 3 / 4 {
-                            break;
-                        }
-                        c.remove(&k);
-                        total -= n;
-                    }
-                }
+                finish_image_load(&mut c, url, entry, BYTES_BUDGET);
             }
             ctx.request_repaint();
         });
@@ -863,5 +876,68 @@ mod download_size_tests {
         assert!(matches!(checked_download_len(MAX_DOWNLOAD, 1), Err(Fetch::TooBig)));
         assert!(matches!(checked_download_len(0, MAX_DOWNLOAD + 1), Err(Fetch::TooBig)));
         assert!(matches!(checked_download_len(usize::MAX, 1), Err(Fetch::TooBig)));
+    }
+}
+
+#[cfg(test)]
+mod cache_budget_tests {
+    use super::*;
+
+    fn ready(n: usize, age: u64) -> Entry {
+        Entry::Ready(Arc::from(vec![0u8; n]), None, Instant::now() - Duration::from_secs(age))
+    }
+
+    fn bytes(cache: &HashMap<String, Entry>) -> usize {
+        cache.values().map(|e| match e {
+            Entry::Ready(b, _, _) => b.len(),
+            _ => 0,
+        }).sum()
+    }
+
+    #[test]
+    fn large_legal_file_does_not_evict_itself() {
+        let mut cache = HashMap::from([
+            ("old".into(), ready(16, 5)),
+            ("large".into(), Entry::Pending),
+            ("pending".into(), Entry::Pending),
+        ]);
+        finish_image_load(&mut cache, "large".into(), ready(64, 0), 48);
+        assert!(matches!(cache.get("large"), Some(Entry::Ready(b, _, _)) if b.len() == 64));
+        assert_eq!(bytes(&cache), 64);
+        assert!(!cache.contains_key("old"));
+        assert!(matches!(cache.get("pending"), Some(Entry::Pending)));
+    }
+
+    #[test]
+    fn normal_fill_trims_oldest_and_keeps_new_file() {
+        let mut cache = HashMap::from([
+            ("old".into(), ready(20, 10)),
+            ("recent".into(), ready(20, 1)),
+            ("new".into(), Entry::Pending),
+        ]);
+        finish_image_load(&mut cache, "new".into(), ready(16, 0), 48);
+        assert!(!cache.contains_key("old"));
+        assert!(cache.contains_key("recent"));
+        assert!(cache.contains_key("new"));
+        assert_eq!(bytes(&cache), 36);
+    }
+
+    #[test]
+    fn forgotten_completion_does_not_repopulate_or_evict_cache() {
+        let mut cache = HashMap::from([("recent".into(), ready(20, 1))]);
+        finish_image_load(&mut cache, "forgotten".into(), ready(64, 0), 48);
+        assert!(!cache.contains_key("forgotten"));
+        assert_eq!(bytes(&cache), 20);
+    }
+
+    #[test]
+    fn small_fill_can_evict_previous_oversized_file() {
+        let mut cache = HashMap::from([
+            ("large".into(), ready(64, 1)),
+            ("small".into(), Entry::Pending),
+        ]);
+        finish_image_load(&mut cache, "small".into(), ready(8, 0), 48);
+        assert!(!cache.contains_key("large"));
+        assert_eq!(bytes(&cache), 8);
     }
 }
