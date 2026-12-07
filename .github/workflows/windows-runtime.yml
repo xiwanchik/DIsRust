@@ -1,0 +1,38 @@
+name: Windows runtime security qualification
+on:
+  push:
+    branches: [security/windows-runtime]
+permissions:
+  contents: read
+jobs:
+  runtime:
+    runs-on: windows-2025
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            "C:\Program Files\NASM" >> $env:GITHUB_PATH
+          }
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
+      - name: Package exact locked source
+        shell: cmd
+        run: build-installer.cmd
+      - name: Install, inspect, run demo and uninstall
+        shell: pwsh
+        run: ./security/windows-runtime/qualify.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: windows-runtime-evidence
+          path: runtime-evidence/
+          if-no-files-found: warn
+          retention-days: 7
