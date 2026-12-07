@@ -1,0 +1,54 @@
+name: Integrated MLS crypto qualification
+on:
+  push:
+    branches: [security/modern-mls]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config cmake nasm
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+      - name: Resolve candidate from existing lock
+        run: |
+          cargo metadata --format-version 1 > metadata.json
+          git diff -- Cargo.lock > lock.diff
+          sha256sum Cargo.lock > Cargo.lock.sha256
+          cargo tree --locked -p voice
+      - name: Verify vulnerable versions absent
+        run: |
+          python3 - <<'PY'
+          import tomllib
+          with open('Cargo.lock','rb') as f:
+              packages = tomllib.load(f)['package']
+          for name, minimum in [('crypto-bigint',(0,7,9)),('curve25519-dalek',(5,1,0)),('quick-xml',(0,41,0))]:
+              found = [p['version'] for p in packages if p['name']==name]
+              assert found and all(tuple(map(int,v.split('.'))) >= minimum for v in found), (name,found)
+          PY
+      - name: Existing voice and DAVE regression tests
+        run: cargo test --locked --release -p voice
+      - name: Install audit tool
+        if: always()
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: RustSec audit
+        if: always()
+        run: cargo audit --file Cargo.lock
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: modern-mls-candidate-resolution
+          path: |
+            Cargo.lock
+            Cargo.lock.sha256
+            lock.diff
+            metadata.json
+          if-no-files-found: error
+          retention-days: 7
