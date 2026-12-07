@@ -70,6 +70,59 @@ where
     }
 }
 
+// Never unlink an existing Discord IPC entry on startup: a failed connect
+// is not proof of ownership (or even that the entry is a socket).
+#[cfg(unix)]
+struct OwnedSocket {
+    path: std::path::PathBuf,
+    device: u64,
+    inode: u64,
+}
+
+#[cfg(unix)]
+impl OwnedSocket {
+    fn new(path: std::path::PathBuf) -> std::io::Result<Self> {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        let m = std::fs::symlink_metadata(&path)?;
+        if !m.file_type().is_socket() {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "RPC path is not a socket"));
+        }
+        Ok(Self { path, device: m.dev(), inode: m.ino() })
+    }
+}
+
+#[cfg(unix)]
+impl Drop for OwnedSocket {
+    fn drop(&mut self) {
+        use std::os::unix::fs::{FileTypeExt, MetadataExt};
+        // Best effort on graceful task shutdown. Do not remove a replacement
+        // or a symlink. This is not a defence against a racing local owner.
+        if std::fs::symlink_metadata(&self.path).is_ok_and(|m| {
+            m.file_type().is_socket() && m.dev() == self.device && m.ino() == self.inode
+        }) {
+            let _ = std::fs::remove_file(&self.path);
+        }
+    }
+}
+
+#[cfg(unix)]
+fn bind_rpc_socket(dir: &std::path::Path) -> Option<(tokio::net::UnixListener, OwnedSocket)> {
+    use std::os::unix::fs::PermissionsExt;
+    for n in 0..10 {
+        let path = dir.join(format!("discord-ipc-{n}"));
+        // bind itself refuses occupied filesystem entries, including dangling
+        // symlinks. No probe, unlink, or chmod of an existing client path.
+        let Ok(listener) = tokio::net::UnixListener::bind(&path) else { continue };
+        let Ok(owned) = OwnedSocket::new(path) else { continue };
+        if let Err(e) = std::fs::set_permissions(&owned.path, std::fs::Permissions::from_mode(0o600)) {
+            log::warn!("rpc: could not secure new socket: {e}");
+            continue;
+        }
+        return Some((listener, owned));
+    }
+    None
+}
+
 /// Linux and macOS: Discord's `discord-ipc-N` Unix socket, in the runtime folder
 /// where games look for it.
 #[cfg(unix)]
@@ -77,39 +130,16 @@ pub async fn serve<F>(user: SharedUser, on_event: F)
 where
     F: Fn(RpcEvent) + Send + Sync + Clone + 'static,
 {
-    use tokio::net::UnixListener;
     let dir = ["XDG_RUNTIME_DIR", "TMPDIR", "TMP", "TEMP"]
         .iter()
         .find_map(std::env::var_os)
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "/tmp".into());
-    let mut chosen = None;
-    for n in 0..10 {
-        let path = dir.join(format!("discord-ipc-{n}"));
-        // A socket left behind by a client that quit without cleaning up:
-        // nobody answers on it any more, so it can go.
-        if path.exists() && std::os::unix::net::UnixStream::connect(&path).is_err() {
-            let _ = std::fs::remove_file(&path);
-        }
-        if let Ok(listener) = UnixListener::bind(&path) {
-            chosen = Some((path, listener));
-            break;
-        }
-    }
-    let Some((path, listener)) = chosen else {
-        log::warn!("rpc: every discord-ipc socket is in use; Rich Presence is off");
+    let Some((listener, owned)) = bind_rpc_socket(&dir) else {
+        log::warn!("rpc: no free private discord-ipc socket; Rich Presence is off");
         return;
     };
-    // Only this user may connect. Without XDG_RUNTIME_DIR the socket sits in
-    // a shared folder, and its mode would otherwise depend on the umask. Games
-    // run as the same user, so nothing changes for them.
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Err(e) = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)) {
-            log::warn!("rpc: could not make {} private: {e}", path.display());
-        }
-    }
-    log::info!("rpc: serving Rich Presence on {}", path.display());
+    log::info!("rpc: serving Rich Presence on {}", owned.path.display());
     let mut next = 1u64;
     loop {
         match listener.accept().await {
@@ -500,5 +530,41 @@ mod tests {
         let seen = seen.lock().unwrap();
         assert!(matches!(&seen[0], RpcEvent::Activity { socket: 7, client_id, activity: Some(_) } if client_id == "42"));
         assert!(matches!(seen.last(), Some(RpcEvent::Closed { socket: 7 })));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod socket_isolation_tests {
+    use super::*;
+    use std::os::unix::fs::{symlink, PermissionsExt};
+
+    #[tokio::test]
+    async fn occupied_ipc_entries_are_never_removed() {
+        let dir = std::env::temp_dir().join(format!("disrust-rpc-isolation-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let file = dir.join("discord-ipc-0");
+        let link = dir.join("discord-ipc-1");
+        let stale = dir.join("discord-ipc-2");
+        let active = dir.join("discord-ipc-3");
+        std::fs::write(&file, b"sentinel").unwrap();
+        symlink("missing-target", &link).unwrap();
+        drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+        let upstream = std::os::unix::net::UnixListener::bind(&active).unwrap();
+
+        let (listener, owned) = bind_rpc_socket(&dir).unwrap();
+        assert_eq!(owned.path, dir.join("discord-ipc-4"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"sentinel");
+        assert_eq!(std::fs::read_link(&link).unwrap(), std::path::PathBuf::from("missing-target"));
+        assert!(stale.exists() && active.exists());
+        assert_eq!(std::fs::metadata(&owned.path).unwrap().permissions().mode() & 0o777, 0o600);
+
+        // Owned entry is cleaned on drop; existing entries are not.
+        let ours = owned.path.clone();
+        drop(listener);
+        drop(owned);
+        assert!(!ours.exists());
+        assert!(file.exists() && stale.exists() && active.exists());
+        drop(upstream);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

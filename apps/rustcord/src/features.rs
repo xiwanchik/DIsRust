@@ -1116,8 +1116,8 @@ impl RustCord {
 
     // ---- audio ------------------------------------------------------------
 
-    pub fn audio_toggle(&mut self, url: &str) {
-        match self.audio.toggle(url) {
+    pub fn audio_toggle(&mut self, key: crate::audio::AudioKey, url: &str) {
+        match self.audio.toggle(key, url) {
             Ok(Some(download)) => self.backend.send(Command::FetchBytes(download)),
             Ok(None) => {}
             Err(e) => self.toast(e, true),
