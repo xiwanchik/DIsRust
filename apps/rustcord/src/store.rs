@@ -1981,6 +1981,16 @@ impl Store {
         }
     }
 
+    /// Keep only live indicators. Expired users must not keep the UI on its
+    /// faster heartbeat or accumulate in channels no longer being viewed.
+    pub fn prune_typing(&mut self, now: Instant) -> bool {
+        self.typing.retain(|_, list| {
+            list.retain(|t| now.saturating_duration_since(t.since) < TYPING_TIMEOUT);
+            !list.is_empty()
+        });
+        !self.typing.is_empty()
+    }
+
     pub fn typing_names(&self, channel: Id) -> Vec<String> {
         self.typing
             .get(&channel)
@@ -2536,5 +2546,49 @@ mod tests {
         }));
         assert_eq!(store.guild_mentions(Id(500)), 4, "general 1, voice 1, the muted channel's 2");
         assert_eq!(store.badge_mentions(), 6, "the server's 4 and the DM's 2");
+    }
+}
+
+#[cfg(test)]
+mod typing_lifetime_tests {
+    use super::*;
+
+    fn typist(user: u64, since: Instant) -> Typist {
+        Typist { user: Id(user), name: format!("User {user}"), since }
+    }
+
+    #[test]
+    fn expired_and_empty_channels_do_not_keep_ui_active() {
+        let now = Instant::now();
+        let mut store = Store::default();
+        store.typing.insert(Id(1), vec![typist(10, now - TYPING_TIMEOUT)]);
+        store.typing.insert(Id(2), Vec::new());
+        assert!(!store.prune_typing(now));
+        assert!(store.typing.is_empty());
+    }
+
+    #[test]
+    fn live_typists_survive_until_original_expiry() {
+        let now = Instant::now();
+        let mut store = Store::default();
+        store.typing.insert(Id(1), vec![
+            typist(10, now - TYPING_TIMEOUT),
+            typist(11, now - Duration::from_secs(2)),
+        ]);
+        store.typing.insert(Id(2), vec![typist(12, now - TYPING_TIMEOUT)]);
+        assert!(store.prune_typing(now));
+        assert_eq!(store.typing.len(), 1);
+        assert_eq!(store.typing[&Id(1)].len(), 1);
+        assert_eq!(store.typing[&Id(1)][0].user, Id(11));
+        assert!(!store.prune_typing(now + TYPING_TIMEOUT));
+    }
+
+    #[test]
+    fn refreshed_typing_is_not_removed_by_old_deadline() {
+        let now = Instant::now();
+        let mut store = Store::default();
+        store.typing.insert(Id(1), vec![typist(10, now)]);
+        assert!(store.prune_typing(now + TYPING_TIMEOUT - Duration::from_millis(1)));
+        assert!(!store.prune_typing(now + TYPING_TIMEOUT));
     }
 }
