@@ -20,6 +20,8 @@ mod emoji;
 mod emoji_data;
 mod features;
 mod login_view;
+#[cfg(windows)]
+mod network_recovery;
 mod captcha_view;
 #[cfg(feature = "memprof")]
 mod memprof;

@@ -1,0 +1,24 @@
+name: Optional network recovery archive qualification
+on:
+  push:
+    branches: [feature/discord-network-recovery]
+    paths: ['security/network-recovery/**', '.github/workflows/network-recovery-pilot.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: windows-2022
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      - name: Validate pinned upstream ZIP and narrow profile (no driver execution)
+        shell: powershell
+        run: |
+          & ./security/network-recovery/Start-DiscordRecovery.ps1 -VerifyOnly
+          & ./security/network-recovery/Start-DiscordRecovery.ps1 -VerifyOnly -Voice
+      - name: Publish reviewed scripts only
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: network-recovery-pilot-${{ github.sha }}
+          path: security/network-recovery/

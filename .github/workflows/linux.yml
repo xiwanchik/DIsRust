@@ -5,7 +5,7 @@ name: Linux build
 
 on:
   push:
-    branches: [main, linux, candidate/qualification, fix/video-instance, security/session-media, security/theme-budget, perf/audio-download-budget]
+    branches: [main, linux, candidate/qualification, fix/video-instance, security/session-media, security/theme-budget, perf/audio-download-budget, feature/discord-network-recovery]
   pull_request:
   workflow_dispatch:
 
