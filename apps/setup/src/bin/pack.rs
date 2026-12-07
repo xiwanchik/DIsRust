@@ -1,14 +1,14 @@
-//! rustcord-pack.exe: a build step, not something to ship. It makes the
-//! installer: a copy of the setup program with the release rustcord.exe and
+//! disrust-pack.exe: a build step, not something to ship. It makes the
+//! installer: a copy of the setup program with the release disrust.exe and
 //! the uninstaller (from the setup program's folder, target\release)
 //! appended as a ZIP archive, which the setup program unpacks (see
 //! rustcord_setup::archive). Compressed, they take less than half the room.
 //! build-installer.cmd runs it:
-//!   rustcord-pack.exe <setup program> <installer to write>
+//!   disrust-pack.exe <setup program> <installer to write>
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("RustCord's installer is for Windows.");
+    eprintln!("DIsRust's installer is for Windows.");
 }
 
 #[cfg(windows)]
