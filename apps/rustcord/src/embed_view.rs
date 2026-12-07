@@ -77,10 +77,9 @@ fn page(src: &str, bg: egui::Color32) -> String {
     )
 }
 
-/// The page of a webview that plays nothing: dark and empty, with the
-/// connections to the usual providers opened ahead of the click.
+/// An idle player is an empty local page, without speculative provider connections.
 fn blank() -> String {
-    r#"<!doctype html><html><head><meta charset="utf-8"><link rel="preconnect" href="https://www.youtube.com"><link rel="preconnect" href="https://i.ytimg.com"><link rel="preconnect" href="https://open.spotify.com"><style>html,body{margin:0;height:100%;background:#000}</style></head><body></body></html>"#.to_string()
+    r#"<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000}</style></head><body></body></html>"#.to_string()
 }
 
 fn physical(rect: egui::Rect, ppp: f32) -> [i32; 4] {
@@ -121,7 +120,7 @@ impl EmbedView {
         let served = html.clone();
         // Its own profile folder: players keep their cookies (a Spotify or
         // YouTube sign-in) apart from everything else.
-        let dir = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.cache_dir().join("embed-player"));
+        let dir = directories::ProjectDirs::from("dev", "DIsRust", "DIsRust").map(|d| d.cache_dir().join("embed-player"));
         let mut context = Box::new(WebContext::new(dir));
         let builder = WebViewBuilder::new_with_web_context(&mut context)
             .with_custom_protocol("rustcord".into(), move |_, _| {
@@ -176,7 +175,7 @@ impl EmbedView {
 
     /// Open a player for `src` (an https iframe URL), to be put over `rect`.
     pub fn open(parent: &impl HasWindowHandle, key: Key, channel: Id, src: &str, bg: egui::Color32, rect: egui::Rect, ppp: f32) -> Result<Self, String> {
-        if !src.starts_with("https://") {
+        if !discord::http::valid_https_url(src) {
             return Err("This player's address isn't secure (https).".into());
         }
         let mut v = Self::create(parent, page(src, bg), bg, physical(rect, ppp))?;
@@ -186,7 +185,7 @@ impl EmbedView {
 
     /// Play `src` in this (kept) webview instead of whatever it showed.
     pub fn play(&mut self, key: Key, channel: Id, src: &str, bg: egui::Color32) -> Result<(), String> {
-        if !src.starts_with("https://") {
+        if !discord::http::valid_https_url(src) {
             return Err("This player's address isn't secure (https).".into());
         }
         let _ = self.view.set_background_color((bg.r(), bg.g(), bg.b(), 255));
@@ -297,7 +296,7 @@ impl EmbedView {
 /// the way Discord adds them (autoplay; Twitch's `parent`).
 pub fn player_src(provider: Option<&str>, video_url: &str) -> Option<String> {
     let mut u = url::Url::parse(video_url).ok()?;
-    if u.scheme() != "https" {
+    if !discord::http::valid_https_url(video_url) {
         return None;
     }
     let host = u.host_str().unwrap_or("").to_ascii_lowercase();
@@ -441,6 +440,10 @@ mod tests {
         let p = page("https://x.test/?a=1&b=\"2\"", egui::Color32::BLACK);
         assert!(p.contains("src=\"https://x.test/?a=1&amp;b=&quot;2&quot;\"") && !p.contains("__place"));
         assert!(p.contains("command:'play'") && !p.contains("{SPOTIFY_AUTOPLAY}"));
-        assert!(blank().contains("preconnect") && !blank().contains("iframe"));
+        let idle = blank();
+        assert!(!idle.contains("preconnect"));
+        assert!(!idle.contains("dns-prefetch"));
+        assert!(!idle.contains("iframe"));
+        assert!(!idle.contains("http://") && !idle.contains("https://"));
     }
 }

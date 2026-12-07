@@ -24,7 +24,7 @@ pub struct LoginView {
 
 fn https_host(value: &str) -> Option<String> {
     let url = url::Url::parse(value).ok()?;
-    (url.scheme() == "https" && url.username().is_empty() && url.password().is_none())
+    (url.scheme() == "https" && url.port_or_known_default() == Some(443) && url.username().is_empty() && url.password().is_none())
         .then(|| url.host_str().map(str::to_ascii_lowercase))
         .flatten()
 }
@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn only_discord_and_hcaptcha_may_load() {
         assert!(allowed_navigation("https://discord.com/login") && allowed_navigation("https://newassets.hcaptcha.com/x") && allowed_navigation("about:blank"));
-        for other in ["http://discord.com/login", "https://discord.com.example.com/", "https://discord.com@example.com/", "https://examplehcaptcha.com/", "file:///C:/x"] {
+        for other in ["http://discord.com/login", "https://discord.com.example.com/", "https://discord.com@example.com/", "https://examplehcaptcha.com/", "file:///C:/x", "https://discord.com:444/login", "https://hcaptcha.com:444/x"] {
             assert!(!allowed_navigation(other), "{other}");
         }
         assert!(discord_origin("https://discord.com/api/v9/auth/login") && !discord_origin("https://canary.discord.com.example.com/"));

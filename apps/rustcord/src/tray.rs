@@ -1,5 +1,5 @@
 //! The notification-area (tray) icon, like Discord's and Vesktop's: click it
-//! to bring RustCord up; right-click for Open, About, Reset RustCord,
+//! to bring RustCord up; right-click for Open, About, Reset DIsRust,
 //! Restart and Quit (in a dark menu). Also: closing the window to it on
 //! Windows, and Windows 11's rounded corners for the frameless window.
 //!
@@ -162,10 +162,10 @@ mod linux {
 
     impl ksni::Tray for Tray {
         fn id(&self) -> String {
-            "rustcord".into()
+            "disrust".into()
         }
         fn title(&self) -> String {
-            "RustCord".into()
+            "DIsRust".into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
             icon()
@@ -294,8 +294,8 @@ mod win {
     /// sends the window to the tray ("Minimize RustCord to System Tray"),
     /// and once it's there it doesn't reach it at all. (The setup sends it
     /// too: apps/setup/src/lib.rs.)
-    const QUIT_MESSAGE: &str = "RustCordQuit";
-    const CLASS: &str = "RustCordTrayWindow";
+    const QUIT_MESSAGE: &str = "DIsRustQuit";
+    const CLASS: &str = "DIsRustTrayWindow";
     static QUIT: AtomicIsize = AtomicIsize::new(0);
     /// The window's extended style from before it went to the tray.
     static EX_STYLE: AtomicIsize = AtomicIsize::new(0);
@@ -705,7 +705,7 @@ mod win {
         nid.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP;
         nid.uCallbackMessage = WM_TRAY;
         nid.hIcon = icon as HICON;
-        let tip = wide("RustCord");
+        let tip = wide("DIsRust");
         for (i, c) in tip.iter().take(nid.szTip.len() - 1).enumerate() {
             nid.szTip[i] = *c;
         }
@@ -714,7 +714,7 @@ mod win {
 
     unsafe fn show_menu(hwnd: HWND) {
         let menu = CreatePopupMenu();
-        let items: [(usize, &str); 5] = [(ID_OPEN, "Open"), (ID_ABOUT, "About"), (ID_RESET, "Reset RustCord"), (ID_RESTART, "Restart"), (ID_QUIT, "Quit")];
+        let items: [(usize, &str); 5] = [(ID_OPEN, "Open"), (ID_ABOUT, "About"), (ID_RESET, "Reset DIsRust"), (ID_RESTART, "Restart"), (ID_QUIT, "Quit")];
         for (id, label) in items {
             if id == ID_RESTART {
                 AppendMenuW(menu, MF_SEPARATOR, 0, std::ptr::null());
@@ -749,8 +749,8 @@ mod win {
                     ID_OPEN => send(TrayAction::Open),
                     ID_ABOUT => send(TrayAction::About),
                     ID_RESET => {
-                        let text = wide("Reset RustCord?\n\nThis logs you out, clears RustCord's cache and resets all of its settings. RustCord restarts afterwards.");
-                        let title = wide("Reset RustCord");
+                        let text = wide("Reset DIsRust?\n\nThis logs you out, clears DIsRust's cache and resets all of its settings. DIsRust restarts afterwards.");
+                        let title = wide("Reset DIsRust");
                         if MessageBoxW(hwnd, text.as_ptr(), title.as_ptr(), MB_YESNO | MB_ICONWARNING | MB_SETFOREGROUND) == IDYES {
                             send(TrayAction::Reset);
                         }
@@ -818,7 +818,7 @@ mod win {
         let class = wide(CLASS);
         let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: hinst, lpszClassName: class.as_ptr(), ..std::mem::zeroed() };
         RegisterClassW(&wc);
-        let title = wide("RustCord tray");
+        let title = wide("DIsRust tray");
         let hwnd = CreateWindowExW(0, class.as_ptr(), title.as_ptr(), WS_OVERLAPPED, 0, 0, 0, 0, std::ptr::null_mut(), std::ptr::null_mut(), hinst, std::ptr::null());
         if hwnd.is_null() {
             log::warn!("tray: couldn't create the tray window");

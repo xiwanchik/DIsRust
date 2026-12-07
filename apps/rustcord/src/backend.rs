@@ -744,6 +744,8 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
     let mut http = Http::new(None);
     let mut gateway: Option<UnboundedSender<GatewayCommand>> = None;
     let mut registry: Option<JoinHandle<()>> = None;
+    let audio_slots = std::sync::Arc::new(tokio::sync::Semaphore::new(2));
+    let mut audio_downloads = tokio::task::JoinSet::<()>::new();
     // The voice call, and where you are (to resend op 4 on mute / deafen).
     let mut call: Option<voice::VoiceHandle> = None;
     let mut voice_where: Option<(Option<Id>, Id, bool, bool)> = None;
@@ -806,6 +808,11 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
         crate::diagnostics::release_this_threads_memory();
         match cmd {
             Command::Login { session, account, token } => {
+                audio_downloads = tokio::task::JoinSet::new();
+                // Games must not receive the previous account's READY user.
+                if let Ok(mut user) = rpc_user.lock() {
+                    *user = serde_json::Value::Null;
+                }
                 if let Some(g) = gateway.take() {
                     let _ = g.send(GatewayCommand::Shutdown);
                 }
@@ -830,7 +837,7 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 if let Ok(paths) = crate::diagnostics::dev_var("RUSTCORD_DUMP_API") {
                     let http = http.clone();
                     tokio::spawn(async move {
-                        let dir = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.config_dir().join("api-dump"));
+                        let dir = directories::ProjectDirs::from("dev", "DIsRust", "DIsRust").map(|d| d.config_dir().join("api-dump"));
                         let Some(dir) = dir else { return };
                         let _ = std::fs::create_dir_all(&dir);
                         for (i, path) in paths.split('|').filter(|p| !p.is_empty()).enumerate() {
@@ -1626,6 +1633,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let _ = rel_queue.send(RelJob { http: http.clone(), user, op: RelOp::Solved { captcha, stranger }, location: None });
             }
             Command::Logout { done } => {
+                audio_downloads = tokio::task::JoinSet::new();
+                if let Ok(mut user) = rpc_user.lock() {
+                    *user = serde_json::Value::Null;
+                }
                 if let Some(g) = gateway.take() {
                     let _ = g.send(GatewayCommand::Shutdown);
                 }
@@ -1707,15 +1718,18 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 });
             }
             Command::FetchBytes(url) => {
-                let (client, em) = (http.plain_client().clone(), em.clone());
-                tokio::spawn(async move {
-                    let result = async {
-                        let resp = client.get(&url).send().await?.error_for_status()?;
-                        Ok::<_, reqwest::Error>(resp.bytes().await?)
-                    }
-                    .await
-                    .map(|b| std::sync::Arc::<[u8]>::from(b.to_vec()))
-                    .map_err(|e| e.without_url().to_string());
+                while audio_downloads.try_join_next().is_some() {}
+                if audio_downloads.len() >= 24 {
+                    em.emit(Event::Bytes { url, result: Err("audio download queue is full; try again".into()) });
+                    continue;
+                }
+                let (client, em, slots) = (http.plain_client().clone(), em.clone(), audio_slots.clone());
+                audio_downloads.spawn(async move {
+                    let result = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+                        let _permit = slots.acquire_owned().await.map_err(|_| "audio download queue closed".to_string())?;
+                        fetch_limited(&client, &url, 128 * 1024 * 1024)
+                            .await.map(std::sync::Arc::<[u8]>::from)
+                    }).await.unwrap_or_else(|_| Err("audio download timed out".into()));
                     em.emit(Event::Bytes { url, result });
                 });
             }
@@ -1746,45 +1760,142 @@ fn normalize_theme_url(url: &str) -> String {
 /// A theme file over this size isn't a theme (and isn't read further).
 const THEME_MAX_BYTES: usize = 2 * 1024 * 1024;
 
-async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    if !url.starts_with("https://") {
-        return Err("only https:// links are loaded".into());
+async fn fetch_limited(client: &reqwest::Client, url: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    if !discord::http::valid_https_url(url) {
+        return Err("only HTTPS links without credentials or nonstandard ports are loaded".into());
     }
-    let resp = client.get(url).send().await.map_err(|e| e.without_url().to_string())?;
-    let mut resp = resp.error_for_status().map_err(|e| e.without_url().to_string())?;
+    let mut resp = client.get(url).send().await.map_err(|e| e.without_url().to_string())?;
+    check_download_status(resp.status())?;
+    if resp.content_length().is_some_and(|len| len > max_bytes as u64) {
+        return Err("download exceeds size limit".into());
+    }
     let mut body = Vec::new();
     while let Some(chunk) = resp.chunk().await.map_err(|e| e.without_url().to_string())? {
-        body.extend_from_slice(&chunk);
-        if body.len() > THEME_MAX_BYTES {
-            return Err(format!("the file is over {} MB, too big for a theme", THEME_MAX_BYTES / (1024 * 1024)));
+        if chunk.len() > max_bytes.saturating_sub(body.len()) {
+            return Err("download exceeds size limit".into());
         }
+        body.extend_from_slice(&chunk);
     }
-    Ok(String::from_utf8_lossy(&body).into_owned())
+    Ok(body)
 }
 
-/// Fetch a theme and (up to a few levels of) its `@import`s. Imports come
-/// first so the theme's own variables override them.
-async fn fetch_theme(client: &reqwest::Client, url: &str) -> Result<String, String> {
-    let root = fetch_text(client, &normalize_theme_url(url)).await?;
-    let mut queue: VecDeque<(String, u8)> = rencord::theme::extract_imports(&root)
-        .into_iter()
-        .map(|u| (u, 1))
-        .collect();
-    let mut imported = Vec::new();
-    while let Some((u, depth)) = queue.pop_front() {
-        if imported.len() >= 12 || u.contains("fonts.googleapis.com") {
-            continue;
+fn check_download_status(status: reqwest::StatusCode) -> Result<(), String> {
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(format!("download failed (HTTP {})", status.as_u16()))
+    }
+}
+
+async fn fetch_text(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    let body = fetch_limited(client, url, THEME_MAX_BYTES).await?;
+    String::from_utf8(body).map_err(|_| "theme is not valid UTF-8".into())
+}
+
+const THEME_IMPORT_LIMIT: usize = 12;
+const THEME_TOTAL_BYTES: usize = 8 * 1024 * 1024;
+
+struct ThemeImports {
+    seen: std::collections::HashSet<String>,
+    queue: VecDeque<(String, u8)>,
+}
+
+impl ThemeImports {
+    fn new(root: String) -> Self {
+        Self { seen: [root].into_iter().collect(), queue: VecDeque::new() }
+    }
+
+    fn enqueue(&mut self, css: &str, depth: u8) {
+        if depth > 3 || self.seen.len() > THEME_IMPORT_LIMIT {
+            return;
         }
-        if let Ok(css) = fetch_text(client, &u).await {
-            if depth < 3 {
-                queue.extend(rencord::theme::extract_imports(&css).into_iter().map(|x| (x, depth + 1)));
+        for u in rencord::theme::extract_imports(css) {
+            if self.seen.len() > THEME_IMPORT_LIMIT {
+                break;
             }
-            imported.push(css);
+            if u.contains("fonts.googleapis.com") || !discord::http::valid_https_url(&u) {
+                continue;
+            }
+            let url = normalize_theme_url(&u);
+            if self.seen.insert(url.clone()) {
+                self.queue.push_back((url, depth));
+            }
         }
     }
-    imported.reverse();
-    imported.push(root);
-    Ok(imported.join("\n"))
+}
+
+fn theme_fits(used: usize, next: usize) -> bool {
+    next.checked_add(1).is_some_and(|n| n <= THEME_TOTAL_BYTES.saturating_sub(used))
+}
+
+/// Fetch a theme and up to twelve distinct imports, including failed attempts.
+/// Imports come first so the theme's own variables override them.
+async fn fetch_theme(client: &reqwest::Client, url: &str) -> Result<String, String> {
+    // Limit elapsed time across the entire import tree, not just each request.
+    tokio::time::timeout(std::time::Duration::from_secs(90), async {
+        let root_url = normalize_theme_url(url);
+        let root = fetch_text(client, &root_url).await?;
+        let mut used = root.len();
+        let mut imports = ThemeImports::new(root_url);
+        imports.enqueue(&root, 1);
+        let mut imported = Vec::new();
+        while let Some((u, depth)) = imports.queue.pop_front() {
+            if let Ok(css) = fetch_text(client, &u).await {
+                if !theme_fits(used, css.len()) {
+                    return Err("combined theme exceeds size limit".into());
+                }
+                used += css.len() + 1;
+                imports.enqueue(&css, depth + 1);
+                imported.push(css);
+            }
+        }
+        imported.reverse();
+        imported.push(root);
+        Ok(imported.join("\n"))
+    }).await.map_err(|_| "theme download timed out".to_string())?
+}
+
+#[cfg(test)]
+mod theme_budget_tests {
+    use super::*;
+
+    #[test]
+    fn imports_deduplicate_cycles_and_bound_attempts() {
+        let mut imports = ThemeImports::new("https://example.test/root.css".into());
+        imports.enqueue("@import 'https://example.test/root.css'; @import 'https://example.test/a.css'; @import 'https://example.test/a.css';", 1);
+        assert_eq!(imports.queue.len(), 1);
+        assert_eq!(imports.queue.pop_front().unwrap().1, 1);
+        let css = (0..100).map(|i| format!("@import 'https://example.test/{i}.css';")).collect::<Vec<_>>().join("\n");
+        imports.enqueue(&css, 2);
+        // A popped (including failed) attempt still consumes the budget.
+        assert_eq!(imports.queue.len(), THEME_IMPORT_LIMIT - 1);
+        assert_eq!(imports.seen.len(), THEME_IMPORT_LIMIT + 1);
+    }
+
+    #[test]
+    fn import_depth_and_secure_url_are_checked() {
+        let mut imports = ThemeImports::new("https://example.test/root.css".into());
+        imports.enqueue("@import 'https://example.test/deep.css';", 4);
+        imports.enqueue("@import 'https://user@example.test/secret.css'; @import 'https://example.test:444/port.css';", 1);
+        assert!(imports.queue.is_empty());
+    }
+
+    #[test]
+    fn combined_budget_includes_join_separator() {
+        assert!(theme_fits(THEME_TOTAL_BYTES - 2, 1));
+        assert!(!theme_fits(THEME_TOTAL_BYTES - 1, 1));
+        assert!(!theme_fits(0, usize::MAX));
+    }
+
+    #[test]
+    fn only_successful_download_status_is_accepted() {
+        for code in [200, 204, 206] {
+            assert!(check_download_status(reqwest::StatusCode::from_u16(code).unwrap()).is_ok());
+        }
+        for code in [101, 301, 304, 307, 400, 500] {
+            assert!(check_download_status(reqwest::StatusCode::from_u16(code).unwrap()).is_err());
+        }
+    }
 }
 
 /// An account change; see [`Command::Account`].

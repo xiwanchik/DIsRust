@@ -82,7 +82,15 @@ pub struct VideoState {
     pub error: Option<String>,
 }
 
+/// Identity of one video occurrence, not of its downloaded media file.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoKey {
+    Attachment { message: discord::model::Id, snapshot: Option<usize>, attachment: discord::model::Id },
+    Embed { message: discord::model::Id, index: usize },
+}
+
 pub struct VideoPlayer {
+    pub key: VideoKey,
     pub url: String,
     shared: Arc<Mutex<Shared>>,
     ctl: Arc<Ctl>,
@@ -226,8 +234,12 @@ impl rodio::Source for StreamSource {
 }
 
 impl VideoPlayer {
-    /// Start playing `url`.
-    pub fn start(ctx: &egui::Context, url: String, muted: bool) -> Self {
+    pub fn matches(&self, key: VideoKey, url: &str) -> bool {
+        self.key == key && self.url == url
+    }
+
+    /// Start playing one occurrence of `url`.
+    pub fn start(ctx: &egui::Context, key: VideoKey, url: String, muted: bool) -> Self {
         let shared = Arc::new(Mutex::new(Shared { loading: true, ..Default::default() }));
         let ctl = Arc::new(Ctl::default());
         let (sh, c, ctx2, u) = (shared.clone(), ctl.clone(), ctx.clone(), url.clone());
@@ -240,7 +252,7 @@ impl VideoPlayer {
                 ctx2.request_repaint();
             }
         });
-        Self { url, shared, ctl, texture: None, sink: None, audio_started: false, muted, fullscreen: false }
+        Self { key, url, shared, ctl, texture: None, sink: None, audio_started: false, muted, fullscreen: false }
     }
 
     pub fn state(&self) -> VideoState {
@@ -359,7 +371,7 @@ impl VideoPlayer {
 
 /// Where downloaded copies go when a video can't be streamed.
 fn temp_dir() -> Option<std::path::PathBuf> {
-    Some(directories::ProjectDirs::from("dev", "RustCord", "RustCord")?.cache_dir().join("video-tmp"))
+    Some(directories::ProjectDirs::from("dev", "DIsRust", "DIsRust")?.cache_dir().join("video-tmp"))
 }
 
 /// Remove leftover downloaded copies (at start, and before a new one).
@@ -673,5 +685,57 @@ mod tests {
         tx.send((0, 0.0, vec![1.0; 100])).unwrap();
         tx.send((1, 0.0, vec![2.0; 100])).unwrap();
         assert_eq!(source(rx, &ctl).next(), Some(2.0));
+    }
+}
+
+#[cfg(test)]
+mod occurrence_tests {
+    use super::*;
+    use discord::model::Id;
+
+    const URL: &str = "https://example.test/flower.mp4";
+
+    // No thread, network request, audio device or graphics context is needed
+    // to exercise the exact predicate used by the UI and action dispatch.
+    fn player(key: VideoKey) -> VideoPlayer {
+        VideoPlayer {
+            key, url: URL.into(), shared: Arc::new(Mutex::new(Shared::default())),
+            ctl: Arc::new(Ctl::default()), texture: None, sink: None,
+            audio_started: false, muted: false, fullscreen: false,
+        }
+    }
+
+    #[test]
+    fn same_url_in_embed_and_attachment_is_not_same_player() {
+        let embed = VideoKey::Embed { message: Id(1), index: 0 };
+        let attachment = VideoKey::Attachment { message: Id(2), snapshot: None, attachment: Id(901) };
+        let p = player(embed);
+        assert!(p.matches(embed, URL));
+        assert!(!p.matches(attachment, URL));
+        assert!(player(attachment).matches(attachment, URL));
+        assert!(!player(attachment).matches(embed, URL));
+    }
+
+    #[test]
+    fn repeated_media_in_distinct_messages_and_forwarded_snapshots_is_independent() {
+        let key = VideoKey::Attachment { message: Id(1), snapshot: None, attachment: Id(901) };
+        let p = player(key);
+        for other in [
+            VideoKey::Attachment { message: Id(2), snapshot: None, attachment: Id(901) },
+            VideoKey::Attachment { message: Id(1), snapshot: Some(0), attachment: Id(901) },
+            VideoKey::Attachment { message: Id(1), snapshot: None, attachment: Id(902) },
+        ] {
+            assert!(!p.matches(other, URL));
+        }
+        let forwarded = player(VideoKey::Attachment { message: Id(1), snapshot: Some(0), attachment: Id(901) });
+        assert!(!forwarded.matches(VideoKey::Attachment { message: Id(1), snapshot: Some(1), attachment: Id(901) }, URL));
+    }
+
+    #[test]
+    fn separate_embeds_and_edited_url_are_distinct() {
+        let key = VideoKey::Embed { message: Id(1), index: 0 };
+        let p = player(key);
+        assert!(!p.matches(VideoKey::Embed { message: Id(1), index: 1 }, URL));
+        assert!(!p.matches(key, "https://example.test/replacement.mp4"));
     }
 }

@@ -1,20 +1,11 @@
-# Security
+# Security reporting
 
-If you find something in RustCord that could put someone at risk, please report it
-privately instead of opening a public issue.
+DIsRust is an independent development fork of RustCord. No qualified production release is available yet.
 
-**[Report a security problem](https://github.com/VRonGitHub/RustCord/security/advisories/new)**
+Report vulnerabilities privately through [DIsRust security advisories](https://github.com/xiwanchik/DIsRust/security/advisories/new), if private reporting is enabled. If it is unavailable, contact the repository maintainer to establish a private reporting channel; do not post exploit details publicly.
 
-Only you and the maintainer can see the report. Examples of what belongs here:
+Include the exact commit, platform, impact and minimal reproduction. Do not include real account tokens, session files or private message logs. Ordinary bugs belong in [DIsRust Issues](https://github.com/xiwanchik/DIsRust/issues).
 
-- a way to read or leak someone's Discord token or other login data
-- a message, embed, link or file that makes RustCord run code, open something it
-  shouldn't, or crash for everyone who sees it
-- a Rencord plugin or theme that can reach beyond what it's allowed to
-- anything another program on the same computer can abuse through RustCord, such as
-  the Rich Presence connection
+The current qualification process covers dependency auditing, automated tests, installation isolation and runtime checks. It is not a guarantee of security. Unofficial Discord clients may put accounts at risk.
 
-Please include the RustCord version, your operating system and the steps to trigger
-it. Ordinary bugs go in the [issues](https://github.com/VRonGitHub/RustCord/issues).
-
-Fixes go into the newest release only, so please update before reporting.
+For a vulnerability in the original upstream project, coordinate responsibly with [RustCord](https://github.com/VRonGitHub/RustCord/security).

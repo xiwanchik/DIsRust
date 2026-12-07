@@ -20,14 +20,14 @@ DIsRust starts with the native client architecture of [RustCord](https://github.
 The desktop interface is native rather than Electron-based. System webviews are still used where web content is necessary, including login. Chat, media, voice and theme support originate in RustCord; they are not features rewritten from scratch by DIsRust.
 
 > [!IMPORTANT]
-> **Development preview, not a production release.** The default branch currently contains the upstream code baseline and this project overview. The changes described below are in development branches and pull requests, not yet integrated into `main`. There is no qualified public DIsRust release. Do not treat the upstream baseline as a hardened build.
+> **Development preview, not a production release.** This integrated development candidate contains the security, installation, performance and media work through PR #15. The experimental network recovery implementation remains in a separate branch (PR #16). There is no qualified public DIsRust release. Passing CI alone does not establish safety for real accounts.
 
 > [!WARNING]
 > DIsRust is unofficial and is not affiliated with or endorsed by Discord. Third-party clients may violate Discord's terms and put an account at risk. Use the offline demo for initial testing. No claim is made that the client is malware-free, vulnerability-free or safe for every account.
 
 ## What's different
 
-The work is organized around three engineering priorities. The following items refer to the development candidates, not the current default-branch executable.
+The work is organized around three engineering priorities. Security and resource-management work is integrated in this candidate; connectivity research is separate.
 
 | Priority | DIsRust development work |
 | --- | --- |
@@ -39,7 +39,7 @@ Each change is developed in a reviewable branch and checked independently where 
 
 ## Development
 
-**Current work:** [network recovery development branch](https://github.com/xiwanchik/DIsRust/tree/feature/discord-network-recovery) · [PR #16](https://github.com/xiwanchik/DIsRust/pull/16).
+**Integration candidate:** security and performance through PR #15. **Separate ongoing research:** [network recovery development branch](https://github.com/xiwanchik/DIsRust/tree/feature/discord-network-recovery) · [PR #16](https://github.com/xiwanchik/DIsRust/pull/16).
 
 | Workstream | Review |
 | --- | --- |
@@ -92,10 +92,10 @@ Technical notes: [transport](https://github.com/xiwanchik/DIsRust/blob/feature/d
 
 There is no production installer yet. For developers who want to inspect the current development code without signing into Discord, the demo uses simulated account data.
 
-On Windows, install [Rustup](https://rustup.rs/), [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the Desktop development with C++ workload, and Git. The development branch pins its Rust toolchain.
+On Windows, install [Rustup](https://rustup.rs/), [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the Desktop development with C++ workload, and Git. The integration candidate pins its Rust toolchain.
 
 ```powershell
-git clone --branch feature/discord-network-recovery https://github.com/xiwanchik/DIsRust.git
+git clone --branch candidate/main-integration https://github.com/xiwanchik/DIsRust.git
 cd DIsRust
 cargo run --locked --release -p rustcord --bin disrust -- --demo
 ```

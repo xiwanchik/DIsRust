@@ -1,0 +1,3 @@
+# Audio retention and download budgets
+
+Cache payload maximum: 128 MiB and three files, previously up to 384 MiB. Active playback keeps its own Arc; evicted files may require a new download for replay. Two simultaneous audio/cue/soundboard requests, 24 outstanding jobs, 90 seconds including queue wait. Login/logout drop the JoinSet to cancel tasks. Shared semaphore spans sessions. Overflow returns an error. Two cache tests; queue/runtime qualification pending. This is not a total process memory limit; decoder allocations, event queue results, other media and public cues are excluded. Queue saturation can skip cues. No new dependencies. No measured memory improvement claimed.

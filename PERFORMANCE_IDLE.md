@@ -1,0 +1,5 @@
+# Idle repaint: expire typing state
+
+Base 1efcd2b9ed6e7561a149d44c79ef62d2a90f6b39. The UI previously treated any nonempty typing vector as live, but typing_names only filtered expired entries without removing them. The 1-second periodic heartbeat could therefore remain active indefinitely after a typing event, even though its indicator had disappeared. Prune expired users and empty channel vectors before choosing the existing heartbeat; use the unchanged 10-second TTL. No new timer and no change to voice, audio, animation, background events or 4-second fallback. With expired typing as the only reason for the fast heartbeat, the scheduled periodic refresh falls from 1 Hz to 0.25 Hz (75% fewer scheduled heartbeat wakeups in that scenario, not a measured CPU saving). Three deterministic tests cover empty/expired state, mixed state and expiry boundary. CI pending.
+
+Linux active WebView GTK pumping remains unchanged; its 16ms wakeup currently keeps native web content responsive. Measure separately before changing it. No GPU or actual CPU improvement claimed.

@@ -1,0 +1,104 @@
+name: Windows security qualification
+
+on:
+  pull_request:
+    branches: [main, security/hardening, security/isolate-installation, security/integration, candidate/qualification]
+  push:
+    branches: [main, candidate/qualification, fix/video-instance, security/session-media, security/theme-budget, perf/audio-download-budget, candidate/main-integration]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-security-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-test:
+    runs-on: windows-2025
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Toolchain
+        shell: pwsh
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
+          rustc --version --verbose
+          cargo --version
+          if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
+            choco install nasm -y --no-progress
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            $env:PATH += ";C:\Program Files\NASM"
+            "C:\Program Files\NASM" >> $env:GITHUB_PATH
+          }
+      - name: Locked release tests
+        run: cargo test --locked --release --workspace
+      - name: Package candidate
+        shell: cmd
+        run: build-installer.cmd
+      - name: Verify upstream install refusal
+        shell: pwsh
+        run: |
+          $upstream = Join-Path $env:RUNNER_TEMP 'RustCord-synthetic'
+          New-Item -ItemType Directory -Force $upstream | Out-Null
+          $sentinel = Join-Path $upstream 'rustcord.exe'
+          Set-Content -Encoding ascii $sentinel 'synthetic upstream executable'
+          $before = (Get-FileHash $sentinel -Algorithm SHA256).Hash
+          $setup = @(Get-ChildItem dist\DIsRustSetup-*.exe)
+          if ($setup.Count -ne 1) { throw 'Expected one installer' }
+          $process = Start-Process -FilePath $setup[0].FullName -ArgumentList @('/S','--dir',('"' + $upstream + '"'),'--no-desktop','--no-launch') -PassThru -Wait
+          if ($process.ExitCode -eq 0) { throw 'Installer accepted upstream directory' }
+          if ((Get-FileHash $sentinel -Algorithm SHA256).Hash -ne $before) { throw 'Upstream sentinel modified' }
+          if (Test-Path (Join-Path $upstream 'disrust.exe')) { throw 'Unexpected installation' }
+      - name: Verify package hash
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem dist\DIsRustSetup-*.exe)
+          if ($files.Count -ne 1) { throw "Expected one installer" }
+          $exe = $files[0]
+          $expected = ((Get-Content "$($exe.FullName).sha256" -Raw).Trim() -split '\s+')[0]
+          $actual = (Get-FileHash $exe.FullName -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw "Installer checksum mismatch" }
+          "Commit: $env:GITHUB_SHA" | Set-Content dist\qualification.txt
+          rustc --version --verbose | Add-Content dist\qualification.txt
+          "Installer SHA256: $actual" | Add-Content dist\qualification.txt
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-UNQUALIFIED-candidate-${{ github.sha }}
+          path: |
+            dist/*.exe
+            dist/*.sha256
+            dist/qualification.txt
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Qualify the exact packaged installer and runtime
+        if: (github.ref == 'refs/heads/candidate/qualification' || github.ref == 'refs/heads/candidate/main-integration')
+        shell: pwsh
+        run: ./security/windows-runtime/qualify.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && (github.ref == 'refs/heads/candidate/qualification' || github.ref == 'refs/heads/candidate/main-integration')
+        with:
+          name: windows-runtime-evidence
+          path: runtime-evidence/
+          if-no-files-found: warn
+          retention-days: 7
+
+  rustsec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install audit tool
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Verify locked dependency resolution
+        run: cargo metadata --locked --format-version 1 > /dev/null
+      - name: Scan locked dependency graph
+        if: always()
+        run: cargo audit --file Cargo.lock
