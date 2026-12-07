@@ -4,6 +4,7 @@
 pub mod commerce;
 pub mod fingerprint;
 pub mod gateway;
+mod gateway_transport;
 pub mod guard;
 pub mod http;
 pub mod model;

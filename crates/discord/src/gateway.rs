@@ -559,8 +559,8 @@ where
             request.headers_mut().insert(name, v);
         }
     }
-    let ws = match tokio_tungstenite::connect_async_with_config(request, Some(config), false).await {
-        Ok((ws, _)) => ws,
+    let ws = match crate::gateway_transport::connect(request, config).await {
+        Ok(ws) => ws,
         Err(e) => return SessionEnd::Reconnect(format!("couldn't connect: {e}")),
     };
     let (mut tx, mut rx) = ws.split();

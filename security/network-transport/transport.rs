@@ -58,33 +58,66 @@ fn relay(client: TcpStream, server: TcpStream, mode: Mode) -> io::Result<bool> {
     relay_bounded(client, server, mode, Duration::from_secs(20))
 }
 
-fn relay_bounded(mut client: TcpStream, mut server: TcpStream, mode: Mode, lifetime: Duration) -> io::Result<bool> {
-    // Lab-only timeouts. A production transport needs independent cancellation
-    // and a long-lived idle policy appropriate for Discord gateway connections.
+// Windows shutdown on a cloned socket did not wake the blocking read in CI.
+// Short OS timeouts plus a shared absolute deadline bound both copy workers.
+struct Bounded {
+    socket: TcpStream,
+    deadline: std::time::Instant,
+    cancelled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+impl Bounded {
+    fn check(&self) -> io::Result<()> {
+        if std::time::Instant::now() >= self.deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "relay lifetime exceeded"));
+        }
+        if self.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(io::Error::new(io::ErrorKind::ConnectionAborted, "relay cancelled"));
+        }
+        Ok(())
+    }
+}
+fn transient(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted)
+}
+impl Read for Bounded {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            self.check()?;
+            match self.socket.read(buf) {
+                Err(e) if transient(&e) => continue,
+                result => return result,
+            }
+        }
+    }
+}
+impl Write for Bounded {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        loop {
+            self.check()?;
+            match self.socket.write(buf) {
+                Err(e) if transient(&e) => continue,
+                result => return result,
+            }
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> { self.check()?; self.socket.flush() }
+}
+fn relay_bounded(client: TcpStream, server: TcpStream, mode: Mode, lifetime: Duration) -> io::Result<bool> {
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
     for s in [&client, &server] {
-        s.set_read_timeout(Some(LAB_TIMEOUT))?;
-        s.set_write_timeout(Some(LAB_TIMEOUT))?;
+        s.set_read_timeout(Some(Duration::from_millis(100)))?;
+        s.set_write_timeout(Some(Duration::from_millis(100)))?;
         s.set_nodelay(true)?;
     }
-    let (mut client_write, mut server_read) = (client.try_clone()?, server.try_clone()?);
-    let (cancel_client, cancel_server) = (client.try_clone()?, server.try_clone()?);
-    let (done, finished) = std::sync::mpsc::channel::<()>();
-    let watchdog = std::thread::spawn(move || {
-        if finished.recv_timeout(lifetime).is_err() {
-            let _ = cancel_client.shutdown(Shutdown::Both);
-            let _ = cancel_server.shutdown(Shutdown::Both);
-            true
-        } else {
-            false
-        }
-    });
+    let deadline = std::time::Instant::now() + lifetime;
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let wrap = |socket| Bounded { socket, deadline, cancelled: cancelled.clone() };
+    let (mut client_write, mut server_read) = (wrap(client.try_clone()?), wrap(server.try_clone()?));
+    let (mut client, mut server) = (wrap(client), wrap(server));
     let response = std::thread::spawn(move || {
         let result = io::copy(&mut server_read, &mut client_write);
-        let _ = client_write.shutdown(Shutdown::Write);
-        if result.is_err() {
-            let _ = server_read.shutdown(Shutdown::Both);
-            let _ = client_write.shutdown(Shutdown::Both);
-        }
+        let _ = client_write.socket.shutdown(Shutdown::Write);
+        if result.is_err() { client_write.cancelled.store(true, Ordering::Relaxed); }
         result
     });
     let sent = (|| {
@@ -92,18 +125,13 @@ fn relay_bounded(mut client: TcpStream, mut server: TcpStream, mode: Mode, lifet
         io::copy(&mut client, &mut server)?;
         Ok(changed)
     })();
-    let _ = server.shutdown(Shutdown::Write);
-    if sent.is_err() {
-        let _ = server.shutdown(Shutdown::Both);
-        let _ = client.shutdown(Shutdown::Both);
-    }
-    let received = response.join();
-    let _ = done.send(());
-    let timed_out = watchdog.join().map_err(|_| io::Error::other("watchdog panicked"))?;
-    if timed_out {
+    let _ = server.socket.shutdown(Shutdown::Write);
+    if sent.is_err() { cancelled.store(true, Ordering::Relaxed); }
+    let received = response.join().map_err(|_| io::Error::other("relay worker panicked"))?;
+    if std::time::Instant::now() >= deadline {
         return Err(io::Error::new(io::ErrorKind::TimedOut, "relay lifetime exceeded"));
     }
-    received.map_err(|_| io::Error::other("relay worker panicked"))??;
+    received?;
     sent
 }
 
