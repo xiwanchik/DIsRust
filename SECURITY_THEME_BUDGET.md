@@ -1,0 +1,7 @@
+# Theme download work limits
+
+Prior code capped successful imports but allowed arbitrarily many failed requests within the input size limit, repeated URLs and cycles. Each request could take 60 seconds. Final 3xx responses were not rejected by error_for_status. Signed attachment uploads already correctly reject non-2xx and do not follow redirects, so those are unchanged.
+
+Limit to 12 unique import attempts (root is additional), depth 3, 2 MiB per file (existing), 8 MiB total including join separators, 90 seconds across root and imports. Count queued URLs before fetching, including failures, deduplicate normalized URLs, require secure URLs. Preserve root-last ordering and continue skipping individual failed imports; return a clear error for aggregate size/time overflow. Reject invalid UTF-8 rather than performing lossy conversion, and require final 2xx for general fetch_limited downloads. These new conservative limits may reject unusually large/slow or non-UTF-8 themes; no total process memory guarantee. No external dependencies.
+
+Four unit tests exercise deduplication, attempts/depth/URL checks, combined limit and status validation; no actual live theme download verified. Separate branch from ongoing media and session qualification. Remaining audit scope includes concurrent requests across different commands, audio cache byte budget, and response size bounds elsewhere.
