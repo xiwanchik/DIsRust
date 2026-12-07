@@ -172,8 +172,6 @@ mod setup {
         dir: PathBuf,
         updating: bool,
         desktop: bool,
-        /// RustCord updates itself (asked on the last page).
-        auto_update: bool,
         /// Offer to start RustCord at the end.
         offer_launch: bool,
         stage: Stage,
@@ -212,7 +210,7 @@ mod setup {
             let text = if self.desktop { "You'll find it in the Start menu and on your desktop." } else { "You'll find it in the Start menu." };
             let page = Page::new(Icon::App, heading, text);
             let page = if self.offer_launch { page.button(LAUNCH, &format!("Start {APP}")).button(FINISH, "Close") } else { page.button(FINISH, "Finish") };
-            page.checkbox(&format!("Keep {APP} up to date automatically"), self.auto_update)
+            page
         }
     }
 
@@ -259,7 +257,6 @@ mod setup {
         fn checkbox(&mut self, ticked: bool) {
             match self.stage {
                 Stage::Asking => self.desktop = ticked,
-                Stage::Done => self.auto_update = ticked,
                 _ => {}
             }
         }
@@ -313,21 +310,19 @@ mod setup {
         // An update doesn't bring back a desktop shortcut that was deleted.
         let desktop = !opts.no_desktop && (!updating || desktop_link().is_some_and(|l| l.exists()));
         if opts.silent {
-            // (RustCord's own updates come this way: what was chosen before is kept.)
             let installed = install(&payload, &dir, desktop, false, &Job::default());
-            if let (Ok(()), Some(on)) = (&installed, opts.auto_update) {
-                let _ = set_auto_update(on);
+            if installed.is_ok() {
+                let _ = set_auto_update(false);
             }
             std::process::exit(if installed.is_ok() { 0 } else { 1 });
         }
-        let auto_update = opts.auto_update.unwrap_or_else(auto_update);
-        let mut wizard = Wizard { payload, dir, updating, desktop, auto_update, offer_launch: !opts.no_launch, stage: Stage::Asking };
+        let mut wizard = Wizard { payload, dir, updating, desktop, offer_launch: !opts.no_launch, stage: Stage::Asking };
         let first = wizard.asking();
         let (button, _) = run(first, &mut wizard);
         match wizard.stage {
             Stage::Done => {
                 // Saved before RustCord starts: it reads this as it opens.
-                let _ = set_auto_update(wizard.auto_update);
+                let _ = set_auto_update(false);
                 if button == LAUNCH {
                     let _ = std::process::Command::new(wizard.dir.join(EXE)).current_dir(&wizard.dir).spawn();
                 }

@@ -14,14 +14,10 @@ set "REMAP=--config "build.rustflags=['--remap-path-prefix=%USERPROFILE%=~','--r
 rem (The same for C code built along the way, such as Opus: MSVC's file-name trim.)
 set "CFLAGS=/d1trimfile:%USERPROFILE%\"
 
-rem The registry's address (server\README.md) is built in from the environment
-rem variable RUSTCORD_REGISTRY_URL or, without it, from the first line of
-rem registry-url.local (a file that stays on this PC). Neither: no registry.
-if not defined RUSTCORD_REGISTRY_URL if exist registry-url.local set /p RUSTCORD_REGISTRY_URL=<registry-url.local
-if defined RUSTCORD_REGISTRY_URL (echo Registry: built in) else (echo Registry: none)
+rem The upstream registry is not built into DIsRust.
 
-cargo build --release %REMAP% -p rustcord || exit /b 1
-cargo build --release %REMAP% -p rustcord-setup || exit /b 1
+cargo build --locked --release %REMAP% -p rustcord || exit /b 1
+cargo build --locked --release %REMAP% -p rustcord-setup || exit /b 1
 
 rem The installer's name carries the version (the workspace's, in Cargo.toml).
 set "VER="

@@ -44,10 +44,10 @@ impl Write for Tee {
 }
 
 /// Developer hooks (`RUSTCORD_DEV_VIEW`, `RUSTCORD_DEV_INPUT`, `RUSTCORD_DUMP_API`…)
-/// work in debug builds, or a release built with `--features dev-hooks`. In a
-/// normal release build they are ignored: some of them can act as you (replay
+/// work in debug builds only. In every release build they are ignored:
+/// some of them can act as you (replay
 /// clicks and typing from a file) or write account data to disk.
-const DEV_HOOKS: bool = cfg!(any(debug_assertions, feature = "dev-hooks"));
+const DEV_HOOKS: bool = cfg!(debug_assertions);
 
 /// A developer hook's environment variable (see [`DEV_HOOKS`]).
 pub fn dev_var(name: &str) -> Result<String, std::env::VarError> {

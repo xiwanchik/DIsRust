@@ -431,6 +431,9 @@ impl Http {
         let client = Client::builder()
             .user_agent(crate::fingerprint::user_agent())
             .default_headers(discord_headers())
+            // Account credentials and request bodies must not follow redirects.
+            // Non-authenticated CDN/theme requests use the separate plain client.
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .build()
             .expect("failed to build HTTP client");

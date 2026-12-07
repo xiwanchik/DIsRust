@@ -37,10 +37,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - name: Build
-        # The badge registry's address comes from a repository secret, like
-        # registry-url.local on Windows; without it the build has no registry.
-        env:
-          RUSTCORD_REGISTRY_URL: ${{ secrets.RUSTCORD_REGISTRY_URL }}
         run: cargo build --locked --release -p rustcord
 
       - name: Package
