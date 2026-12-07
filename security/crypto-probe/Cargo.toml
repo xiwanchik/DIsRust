@@ -1,0 +1,21 @@
+[package]
+name = "disrust-crypto-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Independent experimental workspace. Does not change the app's Cargo.lock.
+[workspace]
+resolver = "2"
+
+[dependencies]
+p256 = { version = "=0.14.0", features = ["ecdsa", "getrandom"] }
+ed25519-dalek = "=3.0.0"
+hpke-rs = { version = "=0.8.1", default-features = false, features = ["hazmat", "serialization", "rustcrypto"] }
+hpke-rs-rust-crypto = "=0.8.0"
+# Explicit minimum qualified versions, to rule out older vulnerable releases.
+crypto-bigint = "=0.7.12"
+curve25519-dalek = "=5.1.0"
+
+[dev-dependencies]
+hex-literal = "1"

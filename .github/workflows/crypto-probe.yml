@@ -1,0 +1,45 @@
+name: Modern crypto compatibility probe
+on:
+  push:
+    branches: [security/crypto-probe]
+    paths:
+      - 'security/crypto-probe/**'
+      - '.github/workflows/crypto-probe.yml'
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: security/crypto-probe
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.100.1 --profile minimal
+      - name: Resolve isolated candidate
+        run: |
+          cargo generate-lockfile
+          cargo tree --locked
+          cargo metadata --locked --format-version 1 > metadata.json
+          sha256sum Cargo.lock > Cargo.lock.sha256
+      - name: Published vector and interoperability tests
+        run: cargo test --locked --release
+      - name: Install audit tool
+        if: always()
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Strict RustSec scan
+        if: always()
+        run: cargo audit --file Cargo.lock
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: crypto-probe-resolution
+          path: |
+            security/crypto-probe/Cargo.lock
+            security/crypto-probe/Cargo.lock.sha256
+            security/crypto-probe/metadata.json
+          if-no-files-found: error
+          retention-days: 7
