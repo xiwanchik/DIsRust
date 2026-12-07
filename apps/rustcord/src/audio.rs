@@ -301,12 +301,21 @@ impl AudioPlayer {
         Ok(sink)
     }
 
-    /// Remember a downloaded audio file. Only the last few are kept: each
-    /// is the whole file, and they used to pile up for the whole session.
+    /// Keep up to three files, with a combined payload budget of 128 MiB.
+    /// The active decoder holds its own Arc, so eviction does not stop playback.
     pub fn remember(&mut self, url: String, bytes: Arc<[u8]>) {
-        if self.cache.len() >= 3 {
-            let playing = self.current.as_ref().map(|p| p.url.clone());
-            self.cache.retain(|u, _| Some(u) == playing.as_ref());
+        self.remember_with_limit(url, bytes, 128 * 1024 * 1024);
+    }
+
+    fn remember_with_limit(&mut self, url: String, bytes: Arc<[u8]>, limit: usize) {
+        if bytes.len() > limit {
+            return;
+        }
+        self.cache.remove(&url);
+        let available = limit - bytes.len();
+        if self.cache.len() >= 3 || self.cache.values().map(|b| b.len()).sum::<usize>() > available {
+            let playing = self.current.as_ref().map(|p| p.url.as_str());
+            self.cache.retain(|u, b| Some(u.as_str()) == playing && b.len() <= available);
         }
         self.cache.insert(url, bytes);
     }
@@ -558,6 +567,30 @@ mod occurrence_tests {
         assert!(player.output.is_none());
         assert!(player.muted);
         assert!(player.cue_sounds.contains_key("mute"));
+    }
+
+    #[test]
+    fn audio_cache_counts_bytes_and_replacements() {
+        let mut p = AudioPlayer::default();
+        p.remember_with_limit("a".into(), Arc::from(vec![1u8; 6]), 10);
+        p.remember_with_limit("b".into(), Arc::from(vec![2u8; 4]), 10);
+        p.remember_with_limit("a".into(), Arc::from(vec![3u8; 6]), 10);
+        assert_eq!(p.cache.len(), 2);
+        assert_eq!(p.cache["a"][0], 3);
+        p.remember_with_limit("c".into(), Arc::from(vec![4u8; 7]), 10);
+        assert_eq!(p.cache.len(), 1);
+        p.remember_with_limit("large".into(), Arc::from(vec![0u8; 11]), 10);
+        assert_eq!(p.cache.len(), 1);
+        assert_eq!(p.cache["c"].len(), 7);
+    }
+
+    #[test]
+    fn audio_cache_retains_at_most_three_small_files() {
+        let mut p = AudioPlayer::default();
+        for n in 0..20 {
+            p.remember_with_limit(n.to_string(), Arc::from(vec![0u8; 1]), 100);
+            assert!(p.cache.len() <= 3);
+        }
     }
 
     #[test]
