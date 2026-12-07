@@ -47,3 +47,7 @@ Lockfile version and checksum changes verified against the official crates.io in
 - RUSTSEC-2026-0194 and RUSTSEC-2026-0195: quick-xml 0.30.0 via zbus_xml 4.0.0, used by zbus-lockstep 0.4.4 and its macros. Patched >=0.41.0. The independent quick-xml 0.41.0 entry is already patched. Need target-specific dependency tree and migration of the old chain.
 
 No advisory ignores or warning suppressions added. Until all blockers are assessed and resolved, do not release or use with a real account.
+
+### XML remediation candidate (experimental)
+
+Backport zbus_xml 4.0.0 from z-galaxy/zbus commit 25876f399b068749c337374505c35e92dc9e5872 to quick-xml 0.41.0. Preserve the AT-SPI public types and accessibility functionality; retain upstream tests and add regression tests. Remove the old quick-xml entry rather than suppress advisories. This branch is isolated from the ongoing qualification of the preceding candidate. Acceptance: cargo --locked dependency resolution, all XML tests and Linux application tests pass, no quick-xml 0.30 in dependency graph, and both XML advisories absent from the renewed audit. No qualification results yet.
