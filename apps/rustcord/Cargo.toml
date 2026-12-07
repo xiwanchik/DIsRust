@@ -5,6 +5,11 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 
+# Keep the Cargo package name for existing workspace commands.
+[[bin]]
+name = "disrust"
+path = "src/main.rs"
+
 [dependencies]
 discord = { path = "../../crates/discord" }
 rencord = { path = "../../crates/rencord" }
@@ -54,6 +59,11 @@ tiny-skia = "0.11"
 # RustCord user registry keys (hashed Discord IDs, see src/registry.rs).
 sha2 = "0.10"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync", "net", "io-util"] }
+
+# Encrypt the Unix account cache with an OS-keyring-protected key.
+[target.'cfg(unix)'.dependencies]
+ring = "0.17.14"
+zeroize = "1"
 
 [features]
 # Developer aid: track who owns the heap (see src/memprof.rs).

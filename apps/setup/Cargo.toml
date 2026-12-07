@@ -10,15 +10,15 @@ license.workspace = true
 # install folder, and the build step that appends them.
 # Build it all with build-installer.cmd at the repository root.
 [[bin]]
-name = "rustcord-setup"
+name = "disrust-setup"
 path = "src/main.rs"
 
 [[bin]]
-name = "rustcord-uninstall"
+name = "disrust-uninstall"
 path = "src/bin/uninstall.rs"
 
 [[bin]]
-name = "rustcord-pack"
+name = "disrust-pack"
 path = "src/bin/pack.rs"
 
 [dependencies]

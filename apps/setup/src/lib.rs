@@ -1,7 +1,7 @@
-//! What RustCord's installer and uninstaller share: where things go, the
-//! shortcuts, the "Installed apps" entry, finding a running RustCord, and the
+//! What DIsRust's installer and uninstaller share: where things go, the
+//! shortcuts, the "Installed apps" entry, finding a running DIsRust, and the
 //! windows they show. Everything is per user (no administrator rights): the
-//! program in `%LOCALAPPDATA%\Programs\RustCord`, shortcuts in the user's
+//! program in `%LOCALAPPDATA%\Programs\DIsRust`, shortcuts in the user's
 //! Start menu and desktop, and the uninstall entry under HKEY_CURRENT_USER.
 #![cfg(windows)]
 
@@ -32,21 +32,21 @@ use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowExW, GetWindowThreadProcessId, LoadIconW, PostMessageW, RegisterWindowMessageW, SendMessageTimeoutW, SendMessageW, SMTO_ABORTIFHUNG, WM_CLOSE,
 };
 
-pub const APP: &str = "RustCord";
+pub const APP: &str = "DIsRust";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const EXE: &str = "rustcord.exe";
-pub const UNINSTALLER: &str = "rustcord-uninstall.exe";
-const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\RustCord";
-/// What the installer and RustCord both read: `AutoUpdate` (a DWORD, 0 = off;
+pub const EXE: &str = "disrust.exe";
+pub const UNINSTALLER: &str = "disrust-uninstall.exe";
+const UNINSTALL_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DIsRust";
+/// What the installer and DIsRust both read: `AutoUpdate` (a DWORD, 0 = off;
 /// missing = on).
-const SETTINGS_KEY: &str = "Software\\RustCord";
+const SETTINGS_KEY: &str = "Software\\DIsRust";
 const AUTO_UPDATE: &str = "AutoUpdate";
-/// RustCord's Discord logins in Windows' Credential Manager: one per account,
-/// `discord-token:<id>.RustCord`, and `discord-token.RustCord` from versions
+/// DIsRust's Discord logins in Windows' Credential Manager: one per account,
+/// `discord-token:<id>.DIsRust`, and `discord-token.DIsRust` from versions
 /// with a single login (see apps/rustcord/src/accounts.rs).
-const LEGACY_LOGIN: &str = "discord-token.RustCord";
+const LEGACY_LOGIN: &str = "discord-token.DIsRust";
 fn login_name(id: u64) -> String {
-    format!("discord-token:{id}.RustCord")
+    format!("discord-token:{id}.DIsRust")
 }
 
 /// Command-line switches both programs understand.
@@ -57,9 +57,9 @@ pub struct Options {
     pub dir: Option<PathBuf>,
     /// `--no-desktop`: no desktop shortcut.
     pub no_desktop: bool,
-    /// `--no-launch`: don't offer to start RustCord afterwards.
+    /// `--no-launch`: don't offer to start DIsRust afterwards.
     pub no_launch: bool,
-    /// `--auto-update` / `--no-auto-update`: whether RustCord updates itself
+    /// `--auto-update` / `--no-auto-update`: whether DIsRust updates itself
     /// (a silent install otherwise keeps what was chosen before).
     pub auto_update: Option<bool>,
     /// Uninstaller: also delete settings, cache and the saved login.
@@ -126,17 +126,17 @@ fn known_folder(id: &GUID) -> Option<PathBuf> {
     }
 }
 
-/// `%LOCALAPPDATA%\Programs\RustCord`.
+/// `%LOCALAPPDATA%\Programs\DIsRust`.
 pub fn default_dir() -> Option<PathBuf> {
     known_folder(&FOLDERID_UserProgramFiles).map(|p| p.join(APP))
 }
 
 pub fn start_menu_link() -> Option<PathBuf> {
-    known_folder(&FOLDERID_Programs).map(|p| p.join("RustCord.lnk"))
+    known_folder(&FOLDERID_Programs).map(|p| p.join("DIsRust.lnk"))
 }
 
 pub fn desktop_link() -> Option<PathBuf> {
-    known_folder(&FOLDERID_Desktop).map(|p| p.join("RustCord.lnk"))
+    known_folder(&FOLDERID_Desktop).map(|p| p.join("DIsRust.lnk"))
 }
 
 /// A shortcut (.lnk) at `link` to `target`, starting in the target's folder.
@@ -149,7 +149,7 @@ pub fn create_shortcut(link: &Path, target: &Path) -> Result<(), String> {
         if let Some(dir) = target.parent() {
             sl.SetWorkingDirectory(&wide(dir)).map_err(|e| e.to_string())?;
         }
-        sl.SetDescription(&HSTRING::from("RustCord: a native Discord client")).map_err(|e| e.to_string())?;
+        sl.SetDescription(&HSTRING::from("DIsRust: a native Discord client")).map_err(|e| e.to_string())?;
         sl.SetIconLocation(&wide(target), 0).map_err(|e| e.to_string())?;
         let file: IPersistFile = sl.cast().map_err(|e| e.to_string())?;
         file.Save(&wide(link), true).map_err(|e| e.to_string())
@@ -183,7 +183,7 @@ pub fn register_uninstaller(dir: &Path, size_kb: u32) -> Result<(), String> {
     let strings = [
         ("DisplayName", APP.to_string()),
         ("DisplayVersion", VERSION.to_string()),
-        ("Publisher", "RustCord".to_string()),
+        ("Publisher", "DIsRust".to_string()),
         ("DisplayIcon", format!("{},0", exe.display())),
         ("InstallLocation", dir.display().to_string()),
         ("UninstallString", format!("\"{}\"", uninstall.display())),
@@ -206,14 +206,14 @@ pub fn register_uninstaller(dir: &Path, size_kb: u32) -> Result<(), String> {
 }
 
 pub fn unregister_uninstaller() {
-    // SAFETY: removes only RustCord's own key.
+    // SAFETY: removes only DIsRust's own key.
     unsafe {
         let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(UNINSTALL_KEY));
     }
 }
 
-/// Whether RustCord keeps itself up to date (on unless turned off, in the
-/// installer or in RustCord's Settings → About).
+/// Whether DIsRust keeps itself up to date (on unless turned off, in the
+/// installer or in DIsRust's Settings → About).
 pub fn auto_update() -> bool {
     let mut value = 1u32;
     let mut bytes = 4u32;
@@ -226,7 +226,7 @@ pub fn auto_update() -> bool {
 
 pub fn set_auto_update(on: bool) -> Result<(), String> {
     let mut key = HKEY::default();
-    // SAFETY: creates (or opens) RustCord's own key under the user's hive.
+    // SAFETY: creates (or opens) DIsRust's own key under the user's hive.
     unsafe {
         RegCreateKeyExW(HKEY_CURRENT_USER, &HSTRING::from(SETTINGS_KEY), 0, PCWSTR::null(), REG_OPTION_NON_VOLATILE, KEY_WRITE, None, &mut key, None)
             .ok()
@@ -240,7 +240,7 @@ pub fn set_auto_update(on: bool) -> Result<(), String> {
     result
 }
 
-/// A text value of the Installed apps entry, if RustCord is installed.
+/// A text value of the Installed apps entry, if DIsRust is installed.
 fn registered(value: &str) -> Option<String> {
     let mut buf = [0u16; 1024];
     let mut bytes = std::mem::size_of_val(&buf) as u32;
@@ -253,7 +253,7 @@ fn registered(value: &str) -> Option<String> {
     (!s.is_empty()).then_some(s)
 }
 
-/// The folder the Installed apps entry points at: where RustCord was
+/// The folder the Installed apps entry points at: where DIsRust was
 /// installed last, if it was.
 pub fn registered_dir() -> Option<PathBuf> {
     registered("InstallLocation").map(PathBuf::from)
@@ -275,7 +275,7 @@ pub fn older(a: &str, b: &str) -> bool {
     a < b
 }
 
-/// The process ids of RustCord running from `dir` (other RustCords, such as
+/// The process ids of DIsRust running from `dir` (other DIsRusts, such as
 /// a development build elsewhere, are none of the installer's business), as
 /// Windows' Restart Manager reports them: the programs using those files,
 /// the way installers find what they have to close before replacing them.
@@ -318,18 +318,18 @@ pub fn running_from(dir: &Path) -> Vec<u32> {
     pids
 }
 
-/// Ask the RustCords with these process ids to quit as their tray menu's
+/// Ask the DIsRusts with these process ids to quit as their tray menu's
 /// Quit does, saving their settings: a message to their tray window (see
 /// `QUIT_MESSAGE` in apps/rustcord/src/tray.rs). Closing their window can't
-/// do that: it only sends RustCord to the tray. Whether any is quitting
+/// do that: it only sends DIsRust to the tray. Whether any is quitting
 /// (versions before 0.4.41 don't know the message).
 fn ask_to_quit(pids: &[u32]) -> bool {
     let mut quitting = false;
     // SAFETY: plain window lookups and a message with no pointers in it.
     unsafe {
-        let quit = RegisterWindowMessageW(w!("RustCordQuit"));
+        let quit = RegisterWindowMessageW(w!("DIsRustQuit"));
         let mut after = HWND::default();
-        while let Ok(window) = FindWindowExW(None, after, w!("RustCordTrayWindow"), None) {
+        while let Ok(window) = FindWindowExW(None, after, w!("DIsRustTrayWindow"), None) {
             let mut pid = 0;
             GetWindowThreadProcessId(window, Some(&mut pid));
             if pids.contains(&pid) {
@@ -386,7 +386,7 @@ enum Close {
     End,
 }
 
-/// Close RustCord running from `dir`: asked politely first (so it saves its
+/// Close DIsRust running from `dir`: asked politely first (so it saves its
 /// settings), through its tray window and then its window (versions before
 /// 0.4.41), then ended. True once none is left.
 pub fn close_running(dir: &Path) -> bool {
@@ -416,8 +416,8 @@ pub fn close_running(dir: &Path) -> bool {
     running_from(dir).is_empty()
 }
 
-/// Delete what RustCord saved for this user: settings and cache (the
-/// `RustCord` folders under %APPDATA% and %LOCALAPPDATA%, and its registry
+/// Delete what DIsRust saved for this user: settings and cache (the
+/// `DIsRust` folders under %APPDATA% and %LOCALAPPDATA%, and its registry
 /// key) and the Discord logins in Windows' Credential Manager.
 pub fn delete_user_data() {
     let root = |var: &str| std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute());
@@ -431,7 +431,7 @@ pub fn delete_user_data() {
     // somewhere else (a sandbox, a test), they aren't this run's to delete.
     if let (Some(roaming), Some(real)) = (roaming, known_folder(&FOLDERID_RoamingAppData)) {
         if same_path(&roaming, &real) {
-            // SAFETY: removes only RustCord's own key.
+            // SAFETY: removes only DIsRust's own key.
             unsafe {
                 let _ = RegDeleteTreeW(HKEY_CURRENT_USER, &HSTRING::from(SETTINGS_KEY));
             }
@@ -446,11 +446,11 @@ pub fn delete_user_data() {
     }
 }
 
-/// The Discord ids of the accounts RustCord saved on this PC (its logins are
+/// The Discord ids of the accounts DIsRust saved on this PC (its logins are
 /// named after them): those in its account list, and those with a folder
 /// of their own.
 fn saved_accounts(roaming: Option<&Path>, local: Option<&Path>) -> Vec<u64> {
-    // (Where RustCord keeps its config and cache: see `config_dir` in
+    // (Where DIsRust keeps its config and cache: see `config_dir` in
     // apps/rustcord/src/accounts.rs and `cache_root` in cache.rs.)
     let config = roaming.map(|r| r.join(APP).join(APP).join("config"));
     let cache = local.map(|l| l.join(APP).join(APP).join("cache"));
@@ -468,7 +468,7 @@ fn saved_accounts(roaming: Option<&Path>, local: Option<&Path>) -> Vec<u64> {
     ids
 }
 
-/// The ids in RustCord's accounts.json: Discord ids are its only long runs
+/// The ids in DIsRust's accounts.json: Discord ids are its only long runs
 /// of digits. (Anything else that looks like one names a login that isn't
 /// there.)
 fn account_ids(list: &str) -> impl Iterator<Item = u64> + '_ {
@@ -476,7 +476,7 @@ fn account_ids(list: &str) -> impl Iterator<Item = u64> + '_ {
 }
 
 /// Log every saved account out at Discord (so their tokens stop working)
-/// with `rustcord.exe --logout-all` from the install in `dir`. Waits up to
+/// with `disrust.exe --logout-all` from the install in `dir`. Waits up to
 /// 20 seconds; a PC that is offline just keeps going.
 pub fn log_out_everywhere(dir: &Path) {
     let exe = dir.join(EXE);
@@ -497,7 +497,7 @@ pub fn log_out_everywhere(dir: &Path) {
 /// can't remove the folder it runs from): %TEMP%, named after the process
 /// that made the copy.
 pub fn temp_uninstaller() -> PathBuf {
-    std::env::temp_dir().join(format!("rustcord-uninstall-{}.exe", std::process::id()))
+    std::env::temp_dir().join(format!("disrust-uninstall-{}.exe", std::process::id()))
 }
 
 /// Delete the copies earlier uninstalls left in %TEMP%. (A program can't
@@ -510,7 +510,7 @@ pub fn remove_old_uninstallers() {
         let name = file.file_name();
         let name = name.to_string_lossy();
         let path = file.path();
-        if name.starts_with("rustcord-uninstall-") && name.ends_with(".exe") && me.as_deref().is_none_or(|me| !same_path(me, &path)) {
+        if name.starts_with("disrust-uninstall-") && name.ends_with(".exe") && me.as_deref().is_none_or(|me| !same_path(me, &path)) {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -525,7 +525,7 @@ pub const CANCEL: i32 = 2;
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum Icon {
-    /// RustCord's own icon.
+    /// DIsRust's own icon.
     App,
     Info,
     Warning,
@@ -782,14 +782,14 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids, [98765432109876543, 123456789012345678]);
-        assert_eq!(login_name(ids[0]), "discord-token:98765432109876543.RustCord");
+        assert_eq!(login_name(ids[0]), "discord-token:98765432109876543.DIsRust");
     }
 
     #[test]
     fn a_running_rustcord_is_found_and_closed() {
-        // Any program will do as "rustcord.exe": this one waits 30 seconds
+        // Any program will do as "disrust.exe": this one waits 30 seconds
         // and has no window, so closing it comes down to ending it.
-        let dir = std::env::temp_dir().join(format!("rustcord-setup-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("disrust-setup-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let system = known_folder(&windows::Win32::UI::Shell::FOLDERID_System).unwrap();
         std::fs::copy(system.join("PING.EXE"), dir.join(EXE)).unwrap();

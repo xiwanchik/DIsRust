@@ -132,7 +132,7 @@
     }
     if (data.mfa === true) return diag("Discord asked for a 2FA code");
     if (data.captcha_key) return diag("Discord asked for a captcha");
-    if (status >= 400) diag("Discord answered " + status + " " + (data.message || ""));
+    if (status >= 400) diag("Discord answered " + status);
   };
 
   // The page is a login form and nothing more: once signed in, Discord's page

@@ -9,7 +9,6 @@ use std::ffi::{OsStr, OsString};
 use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::linux::net::SocketAddrExt;
-use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
@@ -161,23 +160,12 @@ pub fn replace_running() {
     let uid = unsafe { libc::getuid() };
     // An abstract socket: it exists only while its process runs, so nothing
     // is left behind after a crash.
-    let Ok(name) = SocketAddr::from_abstract_name(format!("rustcord-{uid}")) else { return };
+    let Ok(name) = SocketAddr::from_abstract_name(format!("disrust-{uid}")) else { return };
     let asked = ask_to_quit(&name);
     if asked {
         log::info!("asked the RustCord already running to close");
     }
-    let mut listener = take(&name, if asked { Duration::from_secs(3) } else { Duration::ZERO });
-    // Any left: versions before 0.4.45 don't listen, or one didn't close in
-    // time. Closed the way a plain `kill` does.
-    let older = other_rustcords(uid);
-    for &pid in &older {
-        log::info!("closing the older RustCord (process {pid})");
-        // SAFETY: a plain system call with a process id and a signal number.
-        unsafe { libc::kill(pid, libc::SIGTERM) };
-    }
-    if listener.is_err() && !older.is_empty() {
-        listener = take(&name, Duration::from_millis(1500));
-    }
+    let listener = take(&name, if asked { Duration::from_secs(3) } else { Duration::ZERO });
     let listener = match listener {
         Ok(listener) => listener,
         Err(e) => {
@@ -264,21 +252,6 @@ fn peer_uid(stream: &UnixStream) -> Option<u32> {
     (got == 0).then_some(cred.uid)
 }
 
-/// Other RustCords of this user's that are running, by process id. (A
-/// program's process name is its file name, "rustcord".)
-fn other_rustcords(uid: u32) -> Vec<i32> {
-    let me = std::process::id();
-    let Ok(processes) = std::fs::read_dir("/proc") else { return Vec::new() };
-    processes
-        .flatten()
-        .filter_map(|p| p.file_name().to_str()?.parse::<u32>().ok())
-        .filter(|&pid| pid != me)
-        .filter(|pid| std::fs::metadata(format!("/proc/{pid}")).is_ok_and(|m| m.uid() == uid))
-        .filter(|pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).is_ok_and(|name| name.trim_end() == "rustcord"))
-        .filter_map(|pid| i32::try_from(pid).ok())
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,10 +305,10 @@ mod tests {
     }
 
     #[test]
-    fn this_process_is_never_an_older_rustcord() {
-        // SAFETY: as in `replace_running`.
+    fn instance_socket_is_distinct_from_upstream() {
         let uid = unsafe { libc::getuid() };
-        let me = i32::try_from(std::process::id()).unwrap();
-        assert!(!other_rustcords(uid).contains(&me));
+        let ours = SocketAddr::from_abstract_name(format!("disrust-{uid}")).unwrap();
+        let upstream = SocketAddr::from_abstract_name(format!("rustcord-{uid}")).unwrap();
+        assert_ne!(ours.as_abstract_name(), upstream.as_abstract_name());
     }
 }

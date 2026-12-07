@@ -15,7 +15,7 @@ use std::path::PathBuf;
 /// Discord's own limit on accounts to switch between.
 pub const MAX: usize = 5;
 
-const SERVICE: &str = "RustCord";
+const SERVICE: &str = "DIsRust";
 /// The one credential versions before account switching kept.
 const LEGACY_ENTRY: &str = "discord-token";
 const FILE: &str = "accounts.json";
@@ -46,7 +46,7 @@ pub struct Saved {
 }
 
 pub fn config_dir() -> Option<PathBuf> {
-    directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.config_dir().to_path_buf())
+    directories::ProjectDirs::from("dev", "DIsRust", "DIsRust").map(|d| d.config_dir().to_path_buf())
 }
 
 /// The account's own config folder (its place in the app, its last status).

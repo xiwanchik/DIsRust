@@ -2,7 +2,7 @@ name: Windows security qualification
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, security/hardening]
   push:
     branches: [main]
   workflow_dispatch:
@@ -25,8 +25,8 @@ jobs:
       - name: Toolchain
         shell: pwsh
         run: |
-          rustup update stable --no-self-update
-          rustup default stable-x86_64-pc-windows-msvc
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
           rustc --version --verbose
           cargo --version
           if (-not (Get-Command nasm -ErrorAction SilentlyContinue)) {
@@ -40,10 +40,24 @@ jobs:
       - name: Package candidate
         shell: cmd
         run: build-installer.cmd
+      - name: Verify upstream install refusal
+        shell: pwsh
+        run: |
+          $upstream = Join-Path $env:RUNNER_TEMP 'RustCord-synthetic'
+          New-Item -ItemType Directory -Force $upstream | Out-Null
+          $sentinel = Join-Path $upstream 'rustcord.exe'
+          Set-Content -Encoding ascii $sentinel 'synthetic upstream executable'
+          $before = (Get-FileHash $sentinel -Algorithm SHA256).Hash
+          $setup = @(Get-ChildItem dist\DIsRustSetup-*.exe)
+          if ($setup.Count -ne 1) { throw 'Expected one installer' }
+          $process = Start-Process -FilePath $setup[0].FullName -ArgumentList @('/S','--dir',('"' + $upstream + '"'),'--no-desktop','--no-launch') -PassThru -Wait
+          if ($process.ExitCode -eq 0) { throw 'Installer accepted upstream directory' }
+          if ((Get-FileHash $sentinel -Algorithm SHA256).Hash -ne $before) { throw 'Upstream sentinel modified' }
+          if (Test-Path (Join-Path $upstream 'disrust.exe')) { throw 'Unexpected installation' }
       - name: Verify package hash
         shell: pwsh
         run: |
-          $files = @(Get-ChildItem dist\RustCordSetup-*.exe)
+          $files = @(Get-ChildItem dist\DIsRustSetup-*.exe)
           if ($files.Count -ne 1) { throw "Expected one installer" }
           $exe = $files[0]
           $expected = ((Get-Content "$($exe.FullName).sha256" -Raw).Trim() -split '\s+')[0]

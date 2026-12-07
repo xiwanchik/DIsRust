@@ -1,19 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<!-- RustCord.app's description; package.sh fills in @VERSION@. The identifier
-     matches the folders RustCord keeps its settings and cache in. -->
+<!-- DIsRust.app's description; package.sh fills in @VERSION@. The identifier
+     matches the folders DIsRust keeps its settings and cache in. -->
 <plist version="1.0">
 <dict>
     <key>CFBundleName</key>
-    <string>RustCord</string>
+    <string>DIsRust</string>
     <key>CFBundleDisplayName</key>
-    <string>RustCord</string>
+    <string>DIsRust</string>
     <key>CFBundleIdentifier</key>
-    <string>dev.RustCord.RustCord</string>
+    <string>dev.DIsRust.DIsRust</string>
     <key>CFBundleExecutable</key>
-    <string>rustcord</string>
+    <string>disrust</string>
     <key>CFBundleIconFile</key>
-    <string>RustCord</string>
+    <string>DIsRust</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleInfoDictionaryVersion</key>
@@ -32,6 +32,6 @@
     <true/>
     <!-- Without it macOS ends the app the moment a call opens the microphone. -->
     <key>NSMicrophoneUsageDescription</key>
-    <string>RustCord uses your microphone in voice calls.</string>
+    <string>DIsRust uses your microphone in voice calls.</string>
 </dict>
 </plist>
