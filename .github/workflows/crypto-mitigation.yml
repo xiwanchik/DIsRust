@@ -1,0 +1,34 @@
+name: Crypto toolchain qualification
+on:
+  pull_request:
+    branches: [security/hardening]
+    paths:
+      - 'rust-toolchain.toml'
+      - 'crates/voice/build.rs'
+      - '.github/workflows/crypto-mitigation.yml'
+permissions:
+  contents: read
+jobs:
+  voice:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev pkg-config cmake nasm
+          rustup toolchain install 1.100.1 --profile minimal
+          rustc --version --verbose
+      - name: Voice release tests
+        run: cargo test --locked --release -p voice
+      - name: Check release guard rejects bootstrap
+        shell: bash
+        run: |
+          if RUSTC_BOOTSTRAP=1 cargo check --locked --release -p voice > guard.log 2>&1; then
+            cat guard.log
+            echo "Unexpected acceptance of bootstrap"
+            exit 1
+          fi
+          grep -F 'DIsRust release qualification forbids enabling nightly features' guard.log
