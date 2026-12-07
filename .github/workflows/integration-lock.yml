@@ -1,7 +1,7 @@
 name: Combined locked dependency audit
 on:
   push:
-    branches: [security/integration]
+    branches: [security/integration, candidate/qualification]
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'

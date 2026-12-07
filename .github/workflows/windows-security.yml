@@ -4,7 +4,7 @@ on:
   pull_request:
     branches: [main, security/hardening, security/isolate-installation, security/integration]
   push:
-    branches: [main]
+    branches: [main, candidate/qualification]
   workflow_dispatch:
 
 permissions:
@@ -17,7 +17,7 @@ concurrency:
 jobs:
   build-test:
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -74,6 +74,18 @@ jobs:
             dist/*.sha256
             dist/qualification.txt
           if-no-files-found: error
+          retention-days: 7
+
+      - name: Qualify the exact packaged installer and runtime
+        if: github.ref == 'refs/heads/candidate/qualification'
+        shell: pwsh
+        run: ./security/windows-runtime/qualify.ps1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always() && github.ref == 'refs/heads/candidate/qualification'
+        with:
+          name: windows-runtime-evidence
+          path: runtime-evidence/
+          if-no-files-found: warn
           retention-days: 7
 
   rustsec:

@@ -17,3 +17,8 @@ Remaining acceptance: committed lock, all platform tests and packaging, strict R
 CI run https://github.com/xiwanchik/DIsRust/actions/runs/47885205839 completed successfully for 04a74c10f65bccb779145f40281df593f4fa4ff0. All previous vulnerable package versions absent; RustSec scanned 929 packages, no counted vulnerabilities, 13 warnings. Exact lock reconstructed from CI unified diff with every hunk and context checked; SHA-256 verified against runner output: `a8aec2ea64d1a6ee897c62517a9940144fb131aa1f062c16bd4a4709e3a8c1cf`. Lock committed unchanged. Full workspace qualification still pending. The GLib unsoundness advisory remains open; a separate upstream backport experiment is not yet incorporated.
 
 GLib follow-up: exact independently verified 122-file source tree e223bd3839e7e5be396978f59fa0dbc2c3868d30 added as a local patch, with source provenance and the RUSTSEC-2024-0429 advisory explicitly documented in SECURITY_GLIB.md. Isolated optimized tests passed 12/12; integrated tests pending. Cargo.lock source identity changed; fresh locked audit required.
+
+
+## Current qualification
+
+The committed lock is resolved, and the GLib backport is integrated. The earlier paragraphs describe historical intermediate states, not the current source. See QUALIFICATION.md for verified preceding CI and the unified candidate acceptance criteria. No full combined release qualification or general malware-free guarantee.
