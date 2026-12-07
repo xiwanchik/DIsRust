@@ -1,0 +1,5 @@
+# Unix RPC filesystem isolation
+
+The old Rich Presence listener unlinked any discord-ipc-N entry if a connection failed. It could remove an unrelated regular file, dangling symlink or another client's socket; connection failure is not proof of ownership. Now only bind unused entries, do not probe/remove existing ones, and require permissions 0600 for the socket we create. An ownership guard records device/inode and removes our matching socket on graceful task drop. This is best effort, not atomic protection against same-user path replacement. Abrupt process termination (and shutdown that does not drop the background task) can leave stale entries; if all ten slots are occupied, Rich Presence is unavailable rather than deleting another application's files. Existing Discord IPC protocol and names unchanged. Windows pipe behavior unchanged.
+
+Added one synthetic Unix test covering regular file, dangling symlink, stale and active sockets and own socket cleanup. No dependencies added. CI pending. Audit of main app ProjectDirs call sites found audio cue namespace fixed in 91d42f3; no claim of exhaustive repo-wide audit.
