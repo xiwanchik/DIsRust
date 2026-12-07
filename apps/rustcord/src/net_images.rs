@@ -110,14 +110,42 @@ pub struct FastImages {
 /// Pictures waiting to be decoded. The smallest file goes first: an avatar
 /// or emoji (a few KB) no longer waits behind big pictures and banners that
 /// take a hundred times longer, as it did first come, first served.
-type Jobs = Arc<(Mutex<Vec<(String, Arc<[u8]>)>>, std::sync::Condvar)>;
+struct DecodeJob {
+    uri: String,
+    generation: u64,
+    bytes: Arc<[u8]>,
+}
+
+type Jobs = Arc<(Mutex<Vec<DecodeJob>>, std::sync::Condvar)>;
+
+type DecodedCache = Arc<Mutex<HashMap<String, Decoded>>>;
+
+// Cache and queue lock order is always cache -> queue. The worker releases
+// the queue before checking cache state or doing any decoding.
+static NEXT_DECODE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+fn pending_decode(cache: &HashMap<String, Decoded>, job: &DecodeJob) -> bool {
+    matches!(cache.get(&job.uri), Some(Decoded::Pending { generation, .. }) if *generation == job.generation)
+}
+
+fn prune_decode_queue(cache: &HashMap<String, Decoded>, jobs: &Jobs) {
+    jobs.0.lock().expect("decode queue").retain(|job| pending_decode(cache, job));
+}
+
+fn finish_decode(cache: &mut HashMap<String, Decoded>, job: &DecodeJob, result: Decoded) -> bool {
+    if !pending_decode(cache, job) {
+        return false;
+    }
+    cache.insert(job.uri.clone(), result);
+    true
+}
 
 /// The next picture to decode (the smallest), waiting for one if none is queued.
-fn next_job(jobs: &Jobs) -> (String, Arc<[u8]>) {
+fn next_job(jobs: &Jobs) -> DecodeJob {
     let (queue, ready) = &**jobs;
     let mut q = queue.lock().expect("decode queue");
     loop {
-        if let Some(i) = (0..q.len()).min_by_key(|&i| q[i].1.len()) {
+        if let Some(i) = (0..q.len()).min_by_key(|&i| q[i].bytes.len()) {
             return q.swap_remove(i);
         }
         q = ready.wait(q).expect("decode queue");
@@ -125,7 +153,7 @@ fn next_job(jobs: &Jobs) -> (String, Arc<[u8]>) {
 }
 
 enum Decoded {
-    Pending,
+    Pending { generation: u64, asked: Instant },
     /// The pixels, and when they were last asked for.
     Ready(Arc<egui::ColorImage>, Instant),
     Failed(String),
@@ -139,16 +167,17 @@ enum Decoded {
 const DECODED_TTL: Duration = Duration::from_secs(12);
 
 /// The decoded-pictures cache, for [`drop_stale_decoded`].
-static DECODED: std::sync::OnceLock<Arc<Mutex<HashMap<String, Decoded>>>> = std::sync::OnceLock::new();
+static DECODED: std::sync::OnceLock<(DecodedCache, Jobs)> = std::sync::OnceLock::new();
 
 /// Drop decoded pictures nobody has drawn or asked for lately.
 pub fn drop_stale_decoded() {
-    let Some(cache) = DECODED.get() else { return };
+    let Some((cache, jobs)) = DECODED.get() else { return };
     if let Ok(mut c) = cache.lock() {
         c.retain(|_, d| match d {
-            Decoded::Ready(_, asked) => asked.elapsed() < DECODED_TTL,
-            _ => true,
+            Decoded::Ready(_, asked) | Decoded::Pending { asked, .. } => asked.elapsed() < DECODED_TTL,
+            Decoded::Failed(_) => true,
         });
+        prune_decode_queue(&c, jobs);
     }
 }
 
@@ -187,35 +216,46 @@ pub fn decode_limited(bytes: &[u8]) -> image::ImageResult<image::DynamicImage> {
 impl FastImages {
     pub fn install(ctx: &egui::Context) {
         let cache: Arc<Mutex<HashMap<String, Decoded>>> = Default::default();
-        let _ = DECODED.set(cache.clone());
         let jobs: Jobs = Default::default();
+        let _ = DECODED.set((cache.clone(), jobs.clone()));
         for i in 0..2 {
             let (jobs, cache, ctx) = (jobs.clone(), cache.clone(), ctx.clone());
             let _ = std::thread::Builder::new().name(format!("rustcord-decode-{i}")).spawn(move || loop {
-                let (uri, bytes) = next_job(&jobs);
-                let decoded = match decode_limited(&bytes) {
+                let job = next_job(&jobs);
+                // A forgotten job may have been popped just before cancellation.
+                if !pending_decode(&cache.lock().expect("decoded"), &job) {
+                    continue;
+                }
+                let mut color = None;
+                let decoded = match decode_limited(&job.bytes) {
                     Ok(img) => {
                         let rgba = img.into_rgba8();
                         let size = [rgba.width() as usize, rgba.height() as usize];
                         // An avatar: its dominant colour, for profiles without a banner.
-                        if crate::palette::wants(&uri) {
-                            if let Some(c) = crate::palette::dominant(rgba.as_raw(), size[0], size[1]) {
-                                crate::palette::remember(&uri, c);
-                            }
+                        if crate::palette::wants(&job.uri) {
+                            color = crate::palette::dominant(rgba.as_raw(), size[0], size[1]);
                         }
                         Decoded::Ready(Arc::new(rgba_into_image(size, rgba.into_raw())), Instant::now())
                     }
                     Err(e) => Decoded::Failed(e.to_string()),
                 };
-                if let Ok(mut c) = cache.lock() {
-                    if matches!(c.get(&uri), Some(Decoded::Pending)) {
-                        c.insert(uri, decoded);
+                let published = if let Ok(mut c) = cache.lock() {
+                    let published = finish_decode(&mut c, &job, decoded);
+                    if published {
+                        if let Some(color) = color {
+                            crate::palette::remember(&job.uri, color);
+                        }
                     }
-                }
-                drop(bytes);
+                    published
+                } else {
+                    false
+                };
+                drop(job);
                 crate::diagnostics::tidy_this_thread();
                 crate::diagnostics::release_this_threads_memory();
-                ctx.request_repaint();
+                if published {
+                    ctx.request_repaint();
+                }
             });
         }
         ctx.add_image_loader(Arc::new(Self { cache, jobs }));
@@ -240,17 +280,27 @@ impl ImageLoader for FastImages {
                 *asked = Instant::now();
                 return Ok(ImagePoll::Ready { image: img.clone() });
             }
-            Some(Decoded::Pending) => return Ok(ImagePoll::Pending { size: None }),
+            Some(Decoded::Pending { asked, .. }) => {
+                *asked = Instant::now();
+                return Ok(ImagePoll::Pending { size: None });
+            }
             Some(Decoded::Failed(e)) => return Err(LoadError::Loading(e.clone())),
             None => {}
         }
         match ctx.try_load_bytes(uri)? {
             BytesPoll::Pending { size } => Ok(ImagePoll::Pending { size }),
             BytesPoll::Ready { bytes, .. } => {
-                self.cache.lock().expect("decoded").insert(uri.to_string(), Decoded::Pending);
-                let (queue, ready) = &*self.jobs;
-                queue.lock().expect("decode queue").push((uri.to_string(), shared_bytes(bytes)));
-                ready.notify_one();
+                let mut cache = self.cache.lock().expect("decoded");
+                // Another caller may have queued the same URI during try_load_bytes.
+                if !cache.contains_key(uri) {
+                    let generation = NEXT_DECODE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    cache.insert(uri.to_string(), Decoded::Pending { generation, asked: Instant::now() });
+                    let (queue, ready) = &*self.jobs;
+                    queue.lock().expect("decode queue").push(DecodeJob {
+                        uri: uri.to_string(), generation, bytes: shared_bytes(bytes),
+                    });
+                    ready.notify_one();
+                }
                 Ok(ImagePoll::Pending { size: None })
             }
         }
@@ -259,12 +309,14 @@ impl ImageLoader for FastImages {
     fn forget(&self, uri: &str) {
         if let Ok(mut c) = self.cache.lock() {
             c.remove(uri);
+            self.jobs.0.lock().expect("decode queue").retain(|job| job.uri != uri);
         }
     }
 
     fn forget_all(&self) {
         if let Ok(mut c) = self.cache.lock() {
             c.clear();
+            self.jobs.0.lock().expect("decode queue").clear();
         }
     }
 
@@ -845,9 +897,9 @@ mod decode_order_tests {
     fn the_smallest_picture_is_decoded_first() {
         let jobs: Jobs = Default::default();
         for (name, size) in [("banner", 900), ("avatar", 9), ("picture", 90)] {
-            jobs.0.lock().unwrap().push((name.to_string(), Arc::from(vec![0u8; size])));
+            jobs.0.lock().unwrap().push(DecodeJob { uri: name.to_string(), generation: size as u64, bytes: Arc::from(vec![0u8; size]) });
         }
-        let order: Vec<String> = (0..3).map(|_| next_job(&jobs).0).collect();
+        let order: Vec<String> = (0..3).map(|_| next_job(&jobs).uri).collect();
         assert_eq!(order, ["avatar", "picture", "banner"]);
     }
 }
@@ -939,5 +991,46 @@ mod cache_budget_tests {
         finish_image_load(&mut cache, "small".into(), ready(8, 0), 48);
         assert!(!cache.contains_key("large"));
         assert_eq!(bytes(&cache), 8);
+    }
+}
+
+#[cfg(test)]
+mod decode_cancellation_tests {
+    use super::*;
+
+    fn job(uri: &str, generation: u64) -> DecodeJob {
+        DecodeJob { uri: uri.into(), generation, bytes: Arc::from([1u8, 2, 3].as_slice()) }
+    }
+
+    fn pending(generation: u64) -> Decoded {
+        Decoded::Pending { generation, asked: Instant::now() }
+    }
+
+    #[test]
+    fn cancelled_queue_releases_owned_bytes() {
+        let jobs: Jobs = Default::default();
+        let stale = job("stale", 1);
+        let bytes = stale.bytes.clone();
+        jobs.0.lock().unwrap().extend([stale, job("current", 2)]);
+        let cache = HashMap::from([("current".into(), pending(2))]);
+        prune_decode_queue(&cache, &jobs);
+        assert_eq!(Arc::strong_count(&bytes), 1);
+        assert_eq!(next_job(&jobs).uri, "current");
+    }
+
+    #[test]
+    fn old_generation_cannot_publish_into_requeued_uri() {
+        let mut cache = HashMap::from([("same".into(), pending(2))]);
+        assert!(!finish_decode(&mut cache, &job("same", 1), Decoded::Failed("old".into())));
+        assert!(pending_decode(&cache, &job("same", 2)));
+        assert!(finish_decode(&mut cache, &job("same", 2), Decoded::Failed("new".into())));
+        assert!(matches!(cache.get("same"), Some(Decoded::Failed(e)) if e == "new"));
+    }
+
+    #[test]
+    fn forgotten_job_cannot_restore_cache() {
+        let mut cache = HashMap::new();
+        assert!(!finish_decode(&mut cache, &job("gone", 1), Decoded::Failed("old".into())));
+        assert!(cache.is_empty());
     }
 }
