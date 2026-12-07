@@ -968,6 +968,9 @@ impl RustCord {
         self.screen = Screen::Main;
         self.save_nav();
         self.leave_voice();
+        // Invalidate queued events even if no new account will be started.
+        self.session += 1;
+        self.backend.send(Command::RpcUser(serde_json::Value::Null));
         self.reset_session();
         self.close_session_ui();
         self.forget_loaded();
@@ -1306,6 +1309,8 @@ impl RustCord {
         self.embed_request = None;
         self.pending_place = None;
         self.quest_video = None;
+        self.audio.clear_session();
+        self.soundboard = Default::default();
     }
 
     /// Drop everything fetched for the session (fetched again as needed).
@@ -1439,10 +1444,13 @@ impl RustCord {
     // ---- events -----------------------------------------------------------
 
     pub fn pump_events(&mut self) {
-        // (What a replaced session still sends is dropped.)
-        let events: Vec<Event> = self.backend.rx.try_iter().filter(|(s, _)| s.is_none_or(|s| s == self.session)).map(|(_, e)| e).collect();
-        for e in events {
-            self.handle_event(e);
+        // A handler can log out or switch accounts while draining this batch.
+        // Check the generation immediately before dispatch, not at collection.
+        let events: Vec<_> = self.backend.rx.try_iter().collect();
+        for (session, event) in events {
+            if session.is_none_or(|s| s == self.session) {
+                self.handle_event(event);
+            }
         }
     }
 

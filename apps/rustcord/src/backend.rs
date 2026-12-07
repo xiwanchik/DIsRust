@@ -806,6 +806,10 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
         crate::diagnostics::release_this_threads_memory();
         match cmd {
             Command::Login { session, account, token } => {
+                // Games must not receive the previous account's READY user.
+                if let Ok(mut user) = rpc_user.lock() {
+                    *user = serde_json::Value::Null;
+                }
                 if let Some(g) = gateway.take() {
                     let _ = g.send(GatewayCommand::Shutdown);
                 }
@@ -1626,6 +1630,9 @@ async fn run(mut rx: UnboundedReceiver<Command>, base: Emitter) {
                 let _ = rel_queue.send(RelJob { http: http.clone(), user, op: RelOp::Solved { captcha, stranger }, location: None });
             }
             Command::Logout { done } => {
+                if let Ok(mut user) = rpc_user.lock() {
+                    *user = serde_json::Value::Null;
+                }
                 if let Some(g) = gateway.take() {
                     let _ = g.send(GatewayCommand::Shutdown);
                 }

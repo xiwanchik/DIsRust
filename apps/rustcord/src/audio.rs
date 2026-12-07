@@ -218,6 +218,21 @@ pub struct TrackState {
 }
 
 impl AudioPlayer {
+    /// Stop session-specific media and release downloaded private audio.
+    /// Keep only public Discord cue bytes and the user's mute preference.
+    pub fn clear_session(&mut self) {
+        self.waiting_for = None;
+        if let Some(old) = self.current.take() {
+            old.sink.stop();
+        }
+        if let Some((_, sink)) = self.ring.take() {
+            sink.stop();
+        }
+        // Detached soundboard effects use this same mixer/output.
+        self.output = None;
+        self.cache.clear();
+    }
+
     pub fn state(&self, key: AudioKey, url: &str) -> TrackState {
         let loading = self.waiting_for.as_ref().is_some_and(|(k, u)| *k == key && u == url);
         match self.current.as_ref().filter(|p| p.key == key && p.url == url) {
@@ -526,6 +541,23 @@ mod occurrence_tests {
         assert_eq!(player.take_waiting_for("old"), None);
         assert!(player.state(key(2), "new").loading);
         assert_eq!(player.take_waiting_for("new"), Some(key(2)));
+    }
+
+    #[test]
+    fn session_clear_discards_private_bytes_and_pending_selection() {
+        let mut player = AudioPlayer::default();
+        player.remember("private".into(), Arc::from([1u8, 2, 3].as_slice()));
+        player.toggle(key(1), "pending").unwrap();
+        player.cue_sounds.insert("mute", Arc::from([4u8].as_slice()));
+        player.muted = true;
+        player.clear_session();
+        assert!(player.cache.is_empty());
+        assert_eq!(player.take_waiting_for("pending"), None);
+        assert!(!player.state(key(1), "pending").loading);
+        assert!(player.current.is_none());
+        assert!(player.output.is_none());
+        assert!(player.muted);
+        assert!(player.cue_sounds.contains_key("mute"));
     }
 
     #[test]
