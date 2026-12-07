@@ -9,8 +9,8 @@
 //! Messages and the account's servers and friends are private: on Windows
 //! they are sealed before they touch the disk (see [`seal`]), as a file in the
 //! cache folder is otherwise readable by whoever gets hold of the disk. On
-//! Linux and macOS they are stored as is, in a folder only this user can open
-//! (see [`make_folders_private`]).
+//! Linux and macOS use authenticated encryption with an OS-keyring key.
+//! If the keyring is unavailable, the account disk cache is disabled.
 
 use discord::model::{Id, Message};
 use serde_json::Value;
@@ -40,7 +40,7 @@ const STALE: [&str; 4] = ["msgs-v1", "ready-v1.json.z", READY_FILE, MESSAGES_DIR
 /// Windows to open it, exactly as with the saved login.)
 mod seal {
     /// Starts every sealed file (and names the format).
-    const MAGIC: &[u8; 4] = b"RCS1";
+    const MAGIC: &[u8; 4] = b"DRC2";
 
     pub fn seal(plain: &[u8]) -> Option<Vec<u8>> {
         let body = protect(plain, true)?;
@@ -78,11 +78,116 @@ mod seal {
         }
     }
 
-    /// (Other systems have no equivalent wired up yet: stored as is, in a
-    /// folder only this user can open, see `make_folders_private`.)
-    #[cfg(not(windows))]
-    fn protect(data: &[u8], _seal: bool) -> Option<Vec<u8>> {
-        Some(data.to_vec())
+    #[cfg(unix)]
+    fn protect(data: &[u8], seal: bool) -> Option<Vec<u8>> {
+        unix_crypto::protect(data, seal)
+    }
+
+    #[cfg(not(any(windows, unix)))]
+    fn protect(_data: &[u8], _seal: bool) -> Option<Vec<u8>> {
+        None
+    }
+
+    #[cfg(unix)]
+    mod unix_crypto {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+        use ring::{aead, rand::{SecureRandom, SystemRandom}};
+        use std::sync::OnceLock;
+        use zeroize::Zeroizing;
+
+        const SERVICE: &str = "DIsRust";
+        const ENTRY: &str = "account-cache-key-v2";
+        const AAD: &[u8] = b"DIsRust-account-cache-v2";
+        const NONCE_LEN: usize = 12;
+        static KEY: OnceLock<Option<aead::LessSafeKey>> = OnceLock::new();
+
+        fn load_key() -> Option<aead::LessSafeKey> {
+            let entry = keyring::Entry::new(SERVICE, ENTRY).ok()?;
+            let password = match entry.get_password() {
+                Ok(password) => Zeroizing::new(password),
+                Err(keyring::Error::NoEntry) => {
+                    let mut raw = Zeroizing::new([0u8; 32]);
+                    SystemRandom::new().fill(&mut raw[..]).ok()?;
+                    let encoded = Zeroizing::new(STANDARD.encode(&raw[..]));
+                    entry.set_password(encoded.as_str()).ok()?;
+                    // Read back; never use an unpersisted key or overwrite a key
+                    // on an arbitrary keyring error.
+                    Zeroizing::new(entry.get_password().ok()?)
+                }
+                Err(_) => return None,
+            };
+            let raw = Zeroizing::new(STANDARD.decode(password.as_bytes()).ok()?);
+            make_key(&raw)
+        }
+
+        fn make_key(raw: &[u8]) -> Option<aead::LessSafeKey> {
+            Some(aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM, raw).ok()?))
+        }
+
+        pub(super) fn protect(data: &[u8], seal: bool) -> Option<Vec<u8>> {
+            let key = KEY.get_or_init(|| {
+                let key = load_key();
+                if key.is_none() {
+                    log::warn!("account disk cache disabled: OS keyring key unavailable");
+                }
+                key
+            }).as_ref()?;
+            if seal { encrypt(key, data) } else { decrypt(key, data) }
+        }
+
+        fn encrypt(key: &aead::LessSafeKey, plain: &[u8]) -> Option<Vec<u8>> {
+            let mut nonce = [0; NONCE_LEN];
+            SystemRandom::new().fill(&mut nonce).ok()?;
+            let mut body = plain.to_vec();
+            key.seal_in_place_append_tag(
+                aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(AAD), &mut body,
+            ).ok()?;
+            let mut out = Vec::with_capacity(NONCE_LEN + body.len());
+            out.extend_from_slice(&nonce);
+            out.extend_from_slice(&body);
+            Some(out)
+        }
+
+        fn decrypt(key: &aead::LessSafeKey, ciphertext: &[u8]) -> Option<Vec<u8>> {
+            if ciphertext.len() < NONCE_LEN + aead::AES_256_GCM.tag_len() {
+                return None;
+            }
+            let nonce: [u8; NONCE_LEN] = ciphertext[..NONCE_LEN].try_into().ok()?;
+            let mut body = ciphertext[NONCE_LEN..].to_vec();
+            let len = key.open_in_place(
+                aead::Nonce::assume_unique_for_key(nonce), aead::Aad::from(AAD), &mut body,
+            ).ok()?.len();
+            body.truncate(len);
+            Some(body)
+        }
+
+        #[cfg(test)]
+        mod tests {
+            use super::*;
+
+            #[test]
+            fn unix_cache_roundtrip_and_tamper_rejection() {
+                let key = make_key(&[42; 32]).unwrap();
+                let other = make_key(&[43; 32]).unwrap();
+                let plain = b"synthetic private message";
+                let encrypted = encrypt(&key, plain).unwrap();
+                assert_eq!(decrypt(&key, &encrypted).as_deref(), Some(plain.as_slice()));
+                assert_ne!(encrypt(&key, plain).unwrap(), encrypted);
+                assert!(!encrypted.windows(7).any(|w| w == b"private"));
+                assert!(decrypt(&other, &encrypted).is_none());
+                assert!(decrypt(&key, plain).is_none());
+                for i in [0, NONCE_LEN, encrypted.len() - 1] {
+                    let mut damaged = encrypted.clone();
+                    damaged[i] ^= 1;
+                    assert!(decrypt(&key, &damaged).is_none());
+                }
+            }
+
+            #[test]
+            fn malformed_key_is_rejected() {
+                assert!(make_key(&[0; 31]).is_none());
+            }
+        }
     }
 }
 
@@ -109,8 +214,8 @@ pub fn make_folders_private() {
 /// starts if it can't).
 #[cfg(unix)]
 fn make_private(dir: &std::path::Path) {
-    use std::os::unix::fs::PermissionsExt;
-    let _ = std::fs::create_dir_all(dir);
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    let _ = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir);
     let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
 }
 
@@ -243,7 +348,7 @@ fn ready_path(account: Id) -> Option<PathBuf> {
 /// the next launch, and the live gateway brings them anyway.
 pub fn save_ready(account: Id, mut d: Value) {
     if let Value::Object(m) = &mut d {
-        for k in ["merged_presences", "presences", "sessions", "session_id", "resume_gateway_url"] {
+        for k in ["merged_presences", "presences", "sessions", "session_id", "resume_gateway_url", "token", "auth_token"] {
             m.remove(k);
         }
         if let Some(Value::Object(u)) = m.get_mut("user") {
@@ -363,6 +468,7 @@ pub fn clear_shared() {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use super::seal;
 
     #[test]
@@ -394,6 +500,7 @@ mod tests {
         assert!(super::remove_tree(&root));
     }
 
+    #[cfg(windows)]
     #[test]
     fn sealed_data_opens_again_and_is_not_readable_on_disk() {
         let plain = br#"[{"id":"1","content":"a private message"}]"#;

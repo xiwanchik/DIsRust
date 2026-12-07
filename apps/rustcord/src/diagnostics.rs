@@ -101,7 +101,7 @@ pub fn init() {
     });
     // (RustCord's own crates are let through at debug, for Settings → Voice & Video →
     // Debug logging; `set_debug` holds everything at info until that is switched on.)
-    let mut builder = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,rustcord=debug,discord=debug,voice=debug,rencord=debug,wgpu=warn,naga=warn"));
+    let mut builder = env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info,disrust=debug,discord=debug,voice=debug,rencord=debug,wgpu=warn,naga=warn"));
     // The network libraries never log below info, whatever RUST_LOG says: at
     // trace they write whole frames and requests, and the gateway's IDENTIFY
     // and RESUME carry the login token.

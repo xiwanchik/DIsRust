@@ -5582,6 +5582,7 @@ dependencies = [
  "rencord",
  "reqwest",
  "rfd",
+ "ring",
  "rodio",
  "serde",
  "serde_json",
@@ -5597,6 +5598,7 @@ dependencies = [
  "windows-sys 0.59.0",
  "winit",
  "wry",
+ "zeroize",
 ]
 
 [[package]]
