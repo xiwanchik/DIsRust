@@ -469,9 +469,15 @@ fn zeroed_shared(n: usize) -> Arc<[u8]> {
 /// memory twice for a moment (gathered, then copied to be shared) as GIFs
 /// scroll into view. Read in pieces, so a file bigger than it said stops at
 /// the cap.
+fn checked_download_len(filled: usize, incoming: usize) -> Result<usize, Fetch> {
+    filled.checked_add(incoming).filter(|&n| n <= MAX_DOWNLOAD).ok_or(Fetch::TooBig)
+}
+
 async fn read_body(resp: &mut reqwest::Response) -> Result<Arc<[u8]>, Fetch> {
     let mut body = Vec::new();
-    if let Some(n) = resp.content_length().map(|n| n as usize) {
+    if let Some(n) = resp.content_length() {
+        let n = usize::try_from(n).map_err(|_| Fetch::TooBig)?;
+        checked_download_len(0, n)?;
         let mut buf = zeroed_shared(n);
         let mut filled = 0;
         loop {
@@ -479,10 +485,11 @@ async fn read_body(resp: &mut reqwest::Response) -> Result<Arc<[u8]>, Fetch> {
             let Some(chunk) = resp.chunk().await.map_err(Fetch::Net)? else {
                 return Ok(if filled == n { buf } else { Arc::from(&slots[..filled]) });
             };
-            match slots.get_mut(filled..filled + chunk.len()) {
+            let end = checked_download_len(filled, chunk.len())?;
+            match slots.get_mut(filled..end) {
                 Some(dst) => {
                     dst.copy_from_slice(&chunk);
-                    filled += chunk.len();
+                    filled = end;
                 }
                 // More than it said: the rest gathered as for an unknown length.
                 None => {
@@ -494,10 +501,8 @@ async fn read_body(resp: &mut reqwest::Response) -> Result<Arc<[u8]>, Fetch> {
         }
     }
     while let Some(chunk) = resp.chunk().await.map_err(Fetch::Net)? {
+        checked_download_len(body.len(), chunk.len())?;
         body.extend_from_slice(&chunk);
-        if body.len() > MAX_DOWNLOAD {
-            return Err(Fetch::TooBig);
-        }
     }
     Ok(Arc::from(body))
 }
@@ -845,5 +850,18 @@ mod disk_privacy_tests {
         for url in ["https://cdn.discordapp.com/attachments/1/2/photo.png", "https://media.discordapp.net/external/xyz", "https://cdn.discordapp.com/unknown/a.png", "https://cdn.discordapp.com/avatars/1/a.png?ex=secret", "https://cdn.discordapp.com.evil.example/avatars/1/a.png", "https://example.com/avatars/1/a.png", "https://cdn.discordapp.com/guilds/1/%61ttachments/photo.png"] {
             assert!(!keep_on_disk(url), "{url}");
         }
+    }
+}
+
+#[cfg(test)]
+mod download_size_tests {
+    use super::*;
+
+    #[test]
+    fn cap_applies_before_allocation_including_overflow() {
+        assert_eq!(checked_download_len(MAX_DOWNLOAD - 1, 1).ok(), Some(MAX_DOWNLOAD));
+        assert!(matches!(checked_download_len(MAX_DOWNLOAD, 1), Err(Fetch::TooBig)));
+        assert!(matches!(checked_download_len(0, MAX_DOWNLOAD + 1), Err(Fetch::TooBig)));
+        assert!(matches!(checked_download_len(usize::MAX, 1), Err(Fetch::TooBig)));
     }
 }

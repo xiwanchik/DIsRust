@@ -77,8 +77,7 @@ fn page(src: &str, bg: egui::Color32) -> String {
     )
 }
 
-/// The page of a webview that plays nothing: dark and empty, with the
-/// connections to the usual providers opened ahead of the click.
+/// An idle player is an empty local page, without speculative provider connections.
 fn blank() -> String {
     r#"<!doctype html><html><head><meta charset="utf-8"><style>html,body{margin:0;height:100%;background:#000}</style></head><body></body></html>"#.to_string()
 }
@@ -441,6 +440,10 @@ mod tests {
         let p = page("https://x.test/?a=1&b=\"2\"", egui::Color32::BLACK);
         assert!(p.contains("src=\"https://x.test/?a=1&amp;b=&quot;2&quot;\"") && !p.contains("__place"));
         assert!(p.contains("command:'play'") && !p.contains("{SPOTIFY_AUTOPLAY}"));
-        assert!(blank().contains("preconnect") && !blank().contains("iframe"));
+        let idle = blank();
+        assert!(!idle.contains("preconnect"));
+        assert!(!idle.contains("dns-prefetch"));
+        assert!(!idle.contains("iframe"));
+        assert!(!idle.contains("http://") && !idle.contains("https://"));
     }
 }

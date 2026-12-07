@@ -3657,6 +3657,7 @@ pub struct Perf {
     frames: u32,
     since: Option<Instant>,
     pub parts: Vec<(&'static str, f64)>,
+    repaint_causes: Vec<(String, u32, u64)>,
 }
 
 impl Perf {
@@ -3677,6 +3678,19 @@ impl Perf {
         }
     }
 
+    fn add_repaint_cause(&mut self, file: &str, line: u32) {
+        if !self.on {
+            return;
+        }
+        // Keep one owned location per reporting interval, not one leaked
+        // string for every frame. Count requests separately from timings.
+        if let Some((_, _, count)) = self.repaint_causes.iter_mut().find(|(f, l, _)| f == file && *l == line) {
+            *count += 1;
+        } else {
+            self.repaint_causes.push((file.to_owned(), line, 1));
+        }
+    }
+
     fn frame_done(&mut self, ctx: &egui::Context) {
         if !self.on {
             return;
@@ -3686,6 +3700,10 @@ impl Perf {
         if since.elapsed() >= Duration::from_secs(5) {
             let n = self.frames.max(1) as f64;
             let parts: Vec<String> = self.parts.iter().map(|(p, t)| format!("{p} {:.2}ms", t / n)).collect();
+            let causes: Vec<String> = self.repaint_causes.iter().map(|(file, line, count)| {
+                let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
+                format!("{name}:{line} {:.2}", *count as f64 / n)
+            }).collect();
             // What the image pipeline holds: downloaded files, decoded
             // pixels (incl. animation frames) and textures.
             let loaders = ctx.loaders();
@@ -3703,7 +3721,7 @@ impl Perf {
             let textures: usize = loaders.texture.lock().iter().map(|l| l.byte_size()).sum();
             let atlas = ctx.fonts(|f| (f.font_image_size(), f.font_atlas_fill_ratio()));
             log::info!(
-                "perf: {:.1} fps; per frame: {}; image caches: files {:.1} MB, decoded {:.1} MB [{}], textures {:.1} MB; glyph atlas {}x{} ({:.0}% full); {}",
+                "perf: {:.1} fps; per frame: {}; image caches: files {:.1} MB, decoded {:.1} MB [{}], textures {:.1} MB; glyph atlas {}x{} ({:.0}% full); {}; repaint requests/frame: {}",
                 n / since.elapsed().as_secs_f64(),
                 parts.join(", "),
                 mb(bytes),
@@ -3713,11 +3731,13 @@ impl Perf {
                 atlas.0[0],
                 atlas.0[1],
                 atlas.1 * 100.0,
-                crate::diagnostics::heap_summary()
+                crate::diagnostics::heap_summary(),
+                causes.join(", ")
             );
             self.frames = 0;
             self.since = Some(Instant::now());
             self.parts.clear();
+            self.repaint_causes.clear();
         }
     }
 }
@@ -4327,13 +4347,7 @@ impl eframe::App for RustCord {
             }
             // Who asked for this frame (file:line), to catch redraw loops.
             for c in ctx.repaint_causes() {
-                let key: &'static str = Box::leak(format!("cause {}:{}", c.file.rsplit(['/', '\\']).next().unwrap_or(c.file), c.line).into_boxed_str());
-                if !self.perf.parts.iter().any(|(p, _)| *p == key) {
-                    self.perf.parts.push((key, 0.0));
-                }
-                if let Some(e) = self.perf.parts.iter_mut().find(|(p, _)| *p == key) {
-                    e.1 += 1.0;
-                }
+                self.perf.add_repaint_cause(c.file, c.line);
             }
         }
         self.trim_memory(ctx);
@@ -4394,5 +4408,31 @@ impl eframe::App for RustCord {
             }
         }
         self.perf.frame_done(ctx);
+    }
+}
+
+#[cfg(test)]
+mod repaint_accounting_tests {
+    use super::Perf;
+
+    #[test]
+    fn repeated_causes_reuse_one_owned_location() {
+        let mut perf = Perf { on: true, ..Default::default() };
+        for _ in 0..100_000 {
+            perf.add_repaint_cause("app.rs", 42);
+        }
+        perf.add_repaint_cause("app.rs", 43);
+        perf.add_repaint_cause("other/app.rs", 42);
+        assert_eq!(perf.repaint_causes.len(), 3);
+        assert_eq!(perf.repaint_causes[0].2, 100_000);
+        assert_eq!(perf.repaint_causes[1].2, 1);
+        assert!(perf.parts.is_empty());
+    }
+
+    #[test]
+    fn disabled_profiling_does_not_store_locations() {
+        let mut perf = Perf::default();
+        perf.add_repaint_cause("app.rs", 42);
+        assert!(perf.repaint_causes.is_empty());
     }
 }
