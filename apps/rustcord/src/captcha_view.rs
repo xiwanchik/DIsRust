@@ -70,7 +70,7 @@ pub struct CaptchaView {
 
 fn https_host(value: &str) -> Option<String> {
     let url = url::Url::parse(value).ok()?;
-    (url.scheme() == "https").then(|| url.host_str().map(str::to_ascii_lowercase)).flatten()
+    (url.scheme() == "https" && url.port_or_known_default() == Some(443) && url.username().is_empty() && url.password().is_none()).then(|| url.host_str().map(str::to_ascii_lowercase)).flatten()
 }
 
 fn allowed_navigation(value: &str) -> bool {

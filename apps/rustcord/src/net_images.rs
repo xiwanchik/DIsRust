@@ -507,13 +507,15 @@ async fn read_body(resp: &mut reqwest::Response) -> Result<Arc<[u8]>, Fetch> {
 fn read_file(path: &std::path::Path) -> Option<Arc<[u8]>> {
     use std::io::Read;
     let mut file = std::fs::File::open(path).ok()?;
-    let mut buf = zeroed_shared(usize::try_from(file.metadata().ok()?.len()).ok()?);
+    let len = usize::try_from(file.metadata().ok()?.len()).ok()?;
+    if len > DISK_MAX_FILE { return None; }
+    let mut buf = zeroed_shared(len);
     file.read_exact(Arc::get_mut(&mut buf)?).ok()?;
     Some(buf)
 }
 
 /// The disk cache's folder (under RustCord's cache folder).
-const DISK_DIR: &str = "img-v2";
+const DISK_DIR: &str = "img-v3";
 
 /// May this picture be kept on disk? Avatars, icons, emoji, banners and
 /// Discord's own artwork, yes. Attachments (what people send, DMs included)
@@ -521,8 +523,22 @@ const DISK_DIR: &str = "img-v2";
 /// in memory: they'd otherwise sit on disk unencrypted, readable by anything
 /// that runs as you.
 fn keep_on_disk(url: &str) -> bool {
-    let private = ["/attachments/", "/ephemeral-attachments/", "/external/"];
-    !(private.iter().any(|p| url.contains(p)) || url.contains("://images-ext-"))
+    if !discord::http::valid_https_url(url) { return false; }
+    let Ok(url) = url::Url::parse(url) else { return false };
+    if !matches!(url.host_str(), Some("cdn.discordapp.com" | "media.discordapp.net")) {
+        return false;
+    }
+    // Only public artwork categories, and only ordinary resizing parameters.
+    // Unknown paths, signed links and all external media stay in memory.
+    let public = ["avatars", "icons", "emojis", "banners", "embed", "app-icons",
+                  "app-assets", "role-icons", "guilds", "stickers", "avatar-decoration-presets",
+                  "clan-badges", "splashes", "discovery-splashes"];
+    let path = url.path();
+    if path.contains('%') || path.contains("/attachments/") || path.contains("/ephemeral-attachments/") || path.contains("/external/") {
+        return false;
+    }
+    let Some(category) = path.strip_prefix('/').and_then(|p| p.split('/').next()) else { return false };
+    public.contains(&category) && url.query_pairs().all(|(k, _)| matches!(k.as_ref(), "size" | "format" | "quality" | "animated"))
 }
 
 /// The downloaded-files cache, for the two functions below.
@@ -550,7 +566,7 @@ pub fn log_url(url: &str) -> &str {
 /// Forget every picture kept on disk (logging out: they belong to the account
 /// that left). The folder itself stays, the running loader writes into it.
 pub fn clear_disk() {
-    let Some(dir) = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.cache_dir().join(DISK_DIR)) else { return };
+    let Some(dir) = directories::ProjectDirs::from("dev", "DIsRust", "DIsRust").map(|d| d.cache_dir().join(DISK_DIR)) else { return };
     let Ok(rd) = std::fs::read_dir(dir) else { return };
     for e in rd.flatten() {
         let _ = std::fs::remove_file(e.path());
@@ -627,16 +643,17 @@ impl NetImages {
             .pool_max_idle_per_host(MAX_CONCURRENT)
             // Only https addresses are fetched; a redirect can't lead to http.
             .redirect(discord::http::https_only_redirects())
+            .referer(false)
             .build()
             .expect("image client");
-        let root = directories::ProjectDirs::from("dev", "RustCord", "RustCord").map(|d| d.cache_dir().to_path_buf());
+        let root = directories::ProjectDirs::from("dev", "DIsRust", "DIsRust").map(|d| d.cache_dir().to_path_buf());
         let disk = root.as_ref().map(|r| r.join(DISK_DIR)).filter(|d| std::fs::create_dir_all(d).is_ok());
         if let Some(d) = disk.clone() {
-            let old = root.map(|r| r.join("img-v1"));
+            let old = root.map(|r| [r.join("img-v1"), r.join("img-v2")]);
             let _ = std::thread::Builder::new().name("rustcord-cache-prune".into()).spawn(move || {
                 // The cache before 0.4.7 also held attachments (DM pictures):
                 // it goes, once.
-                if let Some(old) = old.filter(|o| o.is_dir()) {
+                for old in old.into_iter().flatten().filter(|o| o.is_dir()) {
                     crate::cache::remove_tree(&old);
                 }
                 prune_disk(&d)
@@ -662,7 +679,7 @@ impl BytesLoader for NetImages {
 
     fn load(&self, ctx: &egui::Context, uri: &str) -> BytesLoadResult {
         // (Never plain http: anyone on the network could read or swap the picture.)
-        if !uri.starts_with("https://") {
+        if !discord::http::valid_https_url(uri) {
             return Err(LoadError::NotSupported);
         }
         let uri = without_fragment(uri);
@@ -710,11 +727,12 @@ impl BytesLoader for NetImages {
                 if resp.content_length().is_some_and(|n| n > MAX_DOWNLOAD as u64) {
                     return Err(Fetch::TooBig);
                 }
-                Ok((read_body(&mut resp).await?, mime))
+                let public_final = keep_on_disk(resp.url().as_str());
+                Ok((read_body(&mut resp).await?, mime, public_final))
             }
             .await;
             match &result {
-                Ok((bytes, _)) => discord::reqlog::record_media("GET", &url, sent, Some(200), bytes.len() as u64, None),
+                Ok((bytes, _, _)) => discord::reqlog::record_media("GET", &url, sent, Some(200), bytes.len() as u64, None),
                 Err(Fetch::TooBig) => discord::reqlog::record_media("GET", &url, sent, Some(200), 0, Some("too big; not loaded".into())),
                 // (Not the error's text: it carries the signed link.)
                 Err(Fetch::Net(e)) => {
@@ -723,11 +741,11 @@ impl BytesLoader for NetImages {
                 }
             }
             let entry = match result {
-                Ok((bytes, mime)) => {
+                Ok((bytes, mime, public_final)) => {
                     if bytes.len() >= 4 * 1024 * 1024 {
                         log::info!("images: a {:.1} MB file ({})", bytes.len() as f64 / 1048576.0, log_url(&url));
                     }
-                    if let (Some(f), true) = (file, bytes.len() <= DISK_MAX_FILE) {
+                    if let (Some(f), true) = (file, public_final && bytes.len() <= DISK_MAX_FILE) {
                         let b = bytes.clone();
                         tokio::task::spawn_blocking(move || {
                             // Write then rename, so a half-written file is never read.
@@ -813,5 +831,19 @@ mod decode_order_tests {
         }
         let order: Vec<String> = (0..3).map(|_| next_job(&jobs).0).collect();
         assert_eq!(order, ["avatar", "picture", "banner"]);
+    }
+}
+
+#[cfg(test)]
+mod disk_privacy_tests {
+    use super::*;
+    #[test]
+    fn only_known_public_discord_artwork_can_be_cached_on_disk() {
+        for url in ["https://cdn.discordapp.com/avatars/1/a.png?size=128", "https://media.discordapp.net/icons/1/b.webp"] {
+            assert!(keep_on_disk(url), "{url}");
+        }
+        for url in ["https://cdn.discordapp.com/attachments/1/2/photo.png", "https://media.discordapp.net/external/xyz", "https://cdn.discordapp.com/unknown/a.png", "https://cdn.discordapp.com/avatars/1/a.png?ex=secret", "https://cdn.discordapp.com.evil.example/avatars/1/a.png", "https://example.com/avatars/1/a.png", "https://cdn.discordapp.com/guilds/1/%61ttachments/photo.png"] {
+            assert!(!keep_on_disk(url), "{url}");
+        }
     }
 }

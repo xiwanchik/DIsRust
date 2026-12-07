@@ -1,5 +1,5 @@
 #!/bin/sh
-# Measures what RustCord holds in memory on Linux, counted the way system
+# Measures what DIsRust holds in memory on Linux, counted the way system
 # monitors count it. Starts the demo (no account, no network, a fresh
 # config) on a virtual X screen, samples /proc while it settles, then lists
 # the mappings that hold the most. Run from the repository root after
@@ -7,13 +7,13 @@
 # them). On GitHub Actions the figures also go to the run's summary.
 #
 # Without a graphics card Mesa draws on the processor (llvmpipe), so the
-# renderer's pictures and compiled shaders sit in RustCord's own memory:
+# renderer's pictures and compiled shaders sit in DIsRust's own memory:
 # compare these runs with each other, not with a desktop's figures.
 #
 # Usage: memory-check.sh [path to rustcord] [seconds to watch]
 set -eu
 
-exe="${1:-target/release/rustcord}"
+exe="${1:-target/release/disrust}"
 secs="${2:-75}"
 
 home=$(mktemp -d)
@@ -38,7 +38,7 @@ mb() {
 
 summary="${GITHUB_STEP_SUMMARY:-/dev/null}"
 {
-    echo "### RustCord memory on Linux (demo, software rendering)"
+    echo "### DIsRust memory on Linux (demo, software rendering)"
     echo
     echo "| after | in RAM (RSS) | private (anon) | private (USS) | proportional (PSS) | files | peak RSS | threads |"
     echo "|---:|---:|---:|---:|---:|---:|---:|---:|"
@@ -51,7 +51,7 @@ for at in 5 10 20 30 45 60 75 90 120; do
     sleep $((at - waited))
     waited=$at
     if ! kill -0 "$pid" 2>/dev/null; then
-        echo "RustCord exited before ${at} s; its output:"
+        echo "DIsRust exited before ${at} s; its output:"
         tail -n 40 "$home/output.txt"
         exit 1
     fi
@@ -88,10 +88,10 @@ echo "$mappings"
     echo "</details>"
 } >>"$summary"
 
-# RustCord's own view: the glyph atlas, image caches and allocator figures.
+# DIsRust's own view: the glyph atlas, image caches and allocator figures.
 log=$(find "$home" -name 'rustcord*.log' | head -n 1)
 if [ -n "$log" ]; then
     echo
-    echo "RustCord's log:"
+    echo "DIsRust's log:"
     grep -E 'startup:|perf:|memory:|linux:|fonts:' "$log" | sed -e 's/per frame: [^;]*; //' | tail -n 12
 fi

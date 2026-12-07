@@ -93,7 +93,8 @@ version = "0.5.0"
 version = "0.5.1"
 
 [dependencies.p256]
-version = "0.13"
+version = "=0.14.0"
+features = ["ecdsa", "getrandom"]
 
 [dependencies.pyo3]
 version = "0.25.0"

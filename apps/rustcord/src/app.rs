@@ -601,7 +601,7 @@ impl RustCord {
         style::use_system_scroll_speed(&cc.egui_ctx);
         crate::spellcheck::install(&cc.egui_ctx);
 
-        let config_dir = directories::ProjectDirs::from("dev", "RustCord", "RustCord")
+        let config_dir = directories::ProjectDirs::from("dev", "DIsRust", "DIsRust")
             .map(|d| d.config_dir().to_path_buf());
         let rencord = Rencord::load(config_dir.as_ref().map(|d| d.join("rencord.json")));
         let frequent = crate::features::load_frequent(config_dir.as_deref());
@@ -1178,7 +1178,7 @@ impl RustCord {
                     for ended in self.logout_everywhere() {
                         let _ = ended.recv_timeout(deadline.saturating_duration_since(Instant::now()));
                     }
-                    if let Some(d) = directories::ProjectDirs::from("dev", "RustCord", "RustCord") {
+                    if let Some(d) = directories::ProjectDirs::from("dev", "DIsRust", "DIsRust") {
                         if let Ok(entries) = std::fs::read_dir(d.config_dir()) {
                             for e in entries.flatten() {
                                 let p = e.path();

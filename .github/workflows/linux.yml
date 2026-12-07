@@ -7,8 +7,6 @@ on:
   push:
     branches: [main, linux]
   pull_request:
-  release:
-    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -20,7 +18,7 @@ jobs:
     # Ubuntu 22.04+, Debian 12+, Fedora 36+ and other distributions this new.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
 
@@ -32,15 +30,21 @@ jobs:
             libwebkit2gtk-4.1-dev libgtk-3-dev \
             libasound2-dev libdbus-1-dev libssl-dev libxdo-dev
 
-      - uses: dtolnay/rust-toolchain@stable
+      - name: Install pinned toolchain
+        run: |
+          rustup toolchain install 1.100.1 --profile minimal
+          rustup default 1.100.1
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
       - name: Build
         run: cargo build --locked --release -p rustcord
 
       - name: Package
         run: sh packaging/linux/package.sh
+
+      - name: Verify install isolation in synthetic home
+        run: sh packaging/linux/test-isolation.sh
 
       - name: Memory check
         # How much RAM the build holds on Linux (the demo on a virtual screen,
@@ -49,37 +53,18 @@ jobs:
         continue-on-error: true
         run: |
           sudo apt-get install -y --no-install-recommends xvfb libxkbcommon-x11-0 libgl1-mesa-dri libglx-mesa0 libegl-mesa0
-          sh packaging/linux/memory-check.sh target/release/rustcord 75
+          sh packaging/linux/memory-check.sh target/release/disrust 75
 
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: rustcord-linux-x86_64
+          name: disrust-linux-UNQUALIFIED-x86_64
           path: |
             dist/*.tar.gz
             dist/*.tar.gz.sha256
 
+      - name: GLib optimized regression through application dependency
+        run: cargo test --locked --release -p rustcord --test glib_variant_iter
+
       - name: Test
-        run: cargo test --locked -p discord -p rencord -p voice -p rustcord
+        run: cargo test --locked -p discord -p rencord -p voice -p rustcord -p zbus_xml
 
-  release:
-    # The only job that may write to the repository: it attaches what `build`
-    # made, and runs nothing from the repository itself.
-    needs: build
-    # As before, the build is attached even when a later step of `build` (the
-    # tests) failed. Without a build there is nothing to download, and this fails.
-    if: ${{ !cancelled() && github.event_name == 'release' }}
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v8
-        with:
-          name: rustcord-linux-x86_64
-          path: dist
-
-      - name: Attach to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" dist/*.tar.gz dist/*.tar.gz.sha256 --clobber
