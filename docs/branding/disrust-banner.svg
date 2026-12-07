@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="250" viewBox="0 0 1120 250" role="img" aria-labelledby="title desc">
+  <title id="title">DIsRust</title>
+  <desc id="desc">Native desktop. Security-first engineering. Rust.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" x2="1" y1="0" y2="1">
+      <stop offset="0" stop-color="#161b26"/>
+      <stop offset="1" stop-color="#101318"/>
+    </linearGradient>
+    <pattern id="grid" width="32" height="32" patternUnits="userSpaceOnUse">
+      <path d="M32 0H0V32" fill="none" stroke="#90a5bb" stroke-opacity=".065"/>
+    </pattern>
+  </defs>
+  <rect x="1" y="1" width="1118" height="248" rx="20" fill="url(#bg)" stroke="#38414e" stroke-width="2"/>
+  <rect x="2" y="2" width="1116" height="246" rx="19" fill="url(#grid)"/>
+  <path d="M40 43H200M40 207H200" fill="none" stroke="#ef9b65" stroke-width="2" stroke-opacity=".7"/>
+  <g transform="translate(57 63)">
+    <path d="M0 0H58C95 0 119 23 119 62S95 124 58 124H0V0Z" fill="none" stroke="#f1f3f6" stroke-width="10" stroke-linejoin="round"/>
+    <path d="M19 26H55C78 26 94 39 94 62S78 98 55 98H19" fill="none" stroke="#ef9b65" stroke-width="10" stroke-linecap="round" stroke-linejoin="round"/>
+    <path d="M19 43V81" stroke="#ef9b65" stroke-width="10" stroke-linecap="round"/>
+  </g>
+  <path d="M234 42V208" stroke="#3b4554"/>
+  <text x="274" y="58" font-family="monospace" font-size="15" font-weight="600" letter-spacing="3.1" fill="#ef9b65">NATIVE DESKTOP CLIENT</text>
+  <text x="270" y="135" font-family="Arial, Helvetica, sans-serif" font-weight="700" font-size="74" letter-spacing="-2.5" fill="#f3f5f7">DIsRust<tspan fill="#ef9b65">.</tspan></text>
+  <text x="274" y="174" font-family="Arial, Helvetica, sans-serif" font-size="21" fill="#b9c3cf">Security hardening. Bounded resources. Isolated networking.</text>
+  <g font-family="monospace" font-size="12" font-weight="600" letter-spacing="1.1">
+    <text x="274" y="210" fill="#ef9b65">RUST / EGUI</text>
+    <text x="412" y="210" fill="#aebbc9">WINDOWS / LINUX / MACOS</text>
+    <text x="689" y="210" fill="#aebbc9">DEVELOPMENT PROJECT</text>
+  </g>
+</svg>
