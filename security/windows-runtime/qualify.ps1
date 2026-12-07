@@ -73,9 +73,17 @@ try {
         Set-Content -NoNewline -LiteralPath (Join-Path $d 'sentinel') -Value $fixture
     }
     foreach ($p in @($upReg,$upUninstall)) {
-        New-Item -Path $p | Out-Null
+        # Fresh runner profiles may not contain the Uninstall parent key.
+        # CreateSubKey creates missing parents; cleanup owns only the leaf.
+        $subkey = $p.Substring('HKCU:\'.Length)
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey($subkey)
+        if ($null -eq $key) { throw "Cannot create fixture registry key: $p" }
         $created += $p
-        New-ItemProperty -Path $p -Name Fixture -Value $fixture | Out-Null
+        try {
+            $key.SetValue('Fixture', $fixture, [Microsoft.Win32.RegistryValueKind]::String)
+        } finally {
+            $key.Dispose()
+        }
     }
     Invoke-Install
     $report.install = 'PASS'
