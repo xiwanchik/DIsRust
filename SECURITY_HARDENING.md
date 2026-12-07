@@ -15,3 +15,11 @@ Upstream base: `253a96d7ff70c590029349dac22277ea350fc596` (RustCord 0.4.46).
 Source inspection only at commit creation. Compilation, tests, cargo audit/deny, vendored dependency review, installer provenance and isolated runtime/network inspection remain required. Do not treat this branch as safe for a real Discord account. No binary has been produced or certified.
 
 Upstream license and required notices remain unchanged. This fork is noncommercial.
+
+## Stage 2: credential boundaries and qualification
+
+- Parse and validate the final gateway URL before connection; reject non-TLS, userinfo, nonstandard ports, fragments and non-Discord hosts.
+- Refuse all redirects on the authenticated REST client; anonymous CDN/theme transport is separate.
+- Remove AlwaysTrust from the built-in plugin registry so an old configuration cannot activate the global link-warning bypass. Existing explicit per-domain trust remains.
+- Windows qualification workflow builds and tests the pinned branch, packages a candidate (not a public release), and runs a separate RustSec audit. No credentials or upstream release publication.
+- Windows CI and runtime results remain pending. A passing build is not a security certification.

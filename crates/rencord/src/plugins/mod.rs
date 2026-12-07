@@ -1,7 +1,6 @@
 //! Built-in Rencord plugins. To add one: implement [`crate::Plugin`] in a new
 //! module and register it in [`builtin`].
 
-mod always_trust;
 mod anonymise_file_names;
 mod better_nsfw_tag;
 mod clear_urls;
@@ -21,7 +20,6 @@ mod translate;
 pub mod ui_plugins;
 mod unindent;
 
-pub use always_trust::AlwaysTrust;
 pub use anonymise_file_names::AnonymiseFileNames;
 pub use better_nsfw_tag::BetterNsfwTag;
 pub use clear_urls::ClearUrls;
@@ -63,9 +61,16 @@ pub fn builtin() -> Vec<Box<dyn Plugin>> {
         Box::new(ShowMeYourName),
         Box::new(TypingIndicator),
         Box::new(CallTimer),
-        Box::new(AlwaysTrust),
         Box::new(NoBlockedMessages),
         Box::new(BetterNsfwTag),
         Box::new(GameActivityToggle),
     ]
+}
+
+#[cfg(test)]
+mod security_tests {
+    #[test]
+    fn unsafe_link_bypass_is_not_registered() {
+        assert!(!super::builtin().iter().any(|p| p.meta().id == "AlwaysTrust"));
+    }
 }
