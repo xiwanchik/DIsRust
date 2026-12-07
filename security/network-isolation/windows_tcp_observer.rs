@@ -10,6 +10,49 @@ extern "system" {
         family: u32, class: u32, reserved: u32) -> u32;
 }
 
+#[repr(C)]
+#[derive(Default)]
+struct FileTime { low: u32, high: u32 }
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut std::ffi::c_void;
+    fn GetProcessTimes(process: *mut std::ffi::c_void, creation: *mut FileTime,
+        exit: *mut FileTime, kernel: *mut FileTime, user: *mut FileTime) -> i32;
+    fn WaitForSingleObject(handle: *mut std::ffi::c_void, milliseconds: u32) -> u32;
+    fn CloseHandle(handle: *mut std::ffi::c_void) -> i32;
+}
+
+struct ProcessHandle {
+    raw: *mut std::ffi::c_void,
+    pid: u32,
+}
+
+impl Drop for ProcessHandle {
+    fn drop(&mut self) { unsafe { CloseHandle(self.raw); } }
+}
+
+impl ProcessHandle {
+    fn open(pid: u32) -> io::Result<Self> {
+        // QUERY_LIMITED_INFORMATION | SYNCHRONIZE, not all-access.
+        let raw = unsafe { OpenProcess(0x1000 | 0x00100000, 0, pid) };
+        if raw.is_null() { return Err(io::Error::last_os_error()); }
+        Ok(Self { raw, pid })
+    }
+
+    fn alive(&self) -> bool {
+        unsafe { WaitForSingleObject(self.raw, 0) == 258 }
+    }
+
+    fn creation(&self) -> io::Result<u64> {
+        let (mut creation, mut exit, mut kernel, mut user) = (FileTime::default(), FileTime::default(), FileTime::default(), FileTime::default());
+        if unsafe { GetProcessTimes(self.raw, &mut creation, &mut exit, &mut kernel, &mut user) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok((u64::from(creation.high) << 32) | u64::from(creation.low))
+    }
+}
+
 const AF_INET: u32 = 2;
 const AF_INET6: u32 = 23;
 const OWNER_PID_CONNECTIONS: u32 = 4;
@@ -92,7 +135,15 @@ fn main() -> io::Result<()> {
         listener.set_nonblocking(true)?;
         let dest = listener.local_addr()?;
         let own = TcpStream::connect(dest)?;
-        let (_, _) = listener.accept()?;
+        // Keep both ends alive until the snapshot checks finish.
+        let deadline = Instant::now()+Duration::from_secs(5);
+        let (_own_peer, _) = loop {
+            match listener.accept() {
+                Ok(pair) => break pair,
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock && Instant::now() < deadline => std::thread::sleep(Duration::from_millis(20)),
+                Err(e) => return Err(e),
+            }
+        };
         let mut child = Child(Command::new(std::env::current_exe()?).arg("--child").arg(dest.to_string()).stdin(Stdio::null()).spawn()?);
         let deadline = Instant::now()+Duration::from_secs(10);
         let (mut foreign_peer, foreign_addr) = loop {
@@ -105,6 +156,13 @@ fn main() -> io::Result<()> {
         let own_addr = own.local_addr()?;
         let root_pid = std::process::id();
         let other_pid = child.0.id();
+        let root = ProcessHandle::open(root_pid)?;
+        let other = ProcessHandle::open(other_pid)?;
+        let root_creation = root.creation()?;
+        let other_creation = other.creation()?;
+        if root.pid == other.pid || root_creation == 0 || other_creation == 0 {
+            return Err(io::Error::other("invalid process identity"));
+        }
         let deadline = Instant::now()+Duration::from_secs(5);
         let started = Instant::now();
         let mut attempts = 0;
@@ -115,8 +173,12 @@ fn main() -> io::Result<()> {
                 let found: Vec<_> = rows.iter().filter(|r| r.local == addr && r.remote == dest && r.state == 5).collect();
                 found.len() == 1 && found[0].pid == pid
             };
-            if owns(own_addr, root_pid) && owns(foreign_addr, other_pid) && !owns(foreign_addr, root_pid) {
-                println!("PASS family={family} distinct live owner PIDs, same destination, attempts={attempts} elapsed_us={}", started.elapsed().as_micros());
+            if !root.alive() || !other.alive() {
+                return Err(io::Error::other("synthetic process exited before observation"));
+            }
+            if owns(own_addr, root_pid) && owns(foreign_addr, other_pid) && !owns(foreign_addr, root_pid)
+                && root.creation()? == root_creation && other.creation()? == other_creation {
+                println!("PASS family={family} distinct live process identities, same destination, attempts={attempts} elapsed_us={}", started.elapsed().as_micros());
                 break;
             }
             if Instant::now() >= deadline { return Err(io::Error::new(io::ErrorKind::TimedOut, "ownership mismatch")); }
@@ -126,6 +188,10 @@ fn main() -> io::Result<()> {
         use std::io::Write;
         foreign_peer.write_all(&[1])?;
         if !child.0.wait()?.success() { return Err(io::Error::other("child failed")); }
+        if other.alive() || other.creation()? != other_creation {
+            return Err(io::Error::other("held process handle did not retain exited identity"));
+        }
+        println!("PASS family={family} exited process handle detected");
         drop(own);
     }
     Ok(())
